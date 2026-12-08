@@ -134,6 +134,8 @@ def gate(ctx: StepContext) -> dict:
          "columns": ["Surface", "Kind", "Tilt", "Azimuth", "Panels", "kWp", "kWh/yr", "kWh/kWp", "Source"],
          "rows": [[r["surface"], r["kind"], r["tilt"], r["azimuth"], r["panels"], r["kwp"], r["kwh_year"],
                    r["kwh_per_kwp"], r["source"]] for r in sorted(rows, key=lambda r: r["kwh_per_kwp"])]}]
+    g["charts"] = ([{"type": "bar", "title": "Monthly kWh (all surfaces)", "unit": "kWh", "labels": list(MONTHS),
+                     "values": [round(v, 1) for v in monthly]}] if rows else [])
     g["notes"].append(UNSHADED)
     est = sum(r["source"] == sun.CLEAR_SKY for r in rows)
     if est:

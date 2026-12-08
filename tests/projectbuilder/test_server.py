@@ -80,6 +80,8 @@ def test_health_reports_three_flags(app_env, monkeypatch):
     h = c.get("/api/health").json()
     assert h["llm"] is True and h["accoreconsole"] is False and h["pyrevit"] is True
     assert h["provider"] in ("openai", "claude")
+    from projectbuilder import llm
+    assert h["models"] == {"step": llm.model_for("step", h["provider"]), "fix": llm.model_for("fix", h["provider"])}
     c.get("/api/health")
     assert models.n == 1   # checked once, then cached
 

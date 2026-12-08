@@ -282,3 +282,17 @@ def test_gate_monthly_table_sums_rows(tmp_path, monkeypatch):
     ctx = _full(tmp_path, monkeypatch, [panel("a", "roof:R1"), panel("b", "roof:R1")])
     month = next(x for x in ss.gate(ctx)["tables"] if x["title"].startswith("Monthly"))
     assert month["rows"][0] == ["Jan", pytest.approx(0.2 * 1600 / 12, abs=0.1)]
+
+
+def test_gate_has_a_monthly_bar_chart_matching_the_table(tmp_path, monkeypatch):
+    ctx = _full(tmp_path, monkeypatch, [panel("a", "roof:R1"), panel("b", "roof:R1")])
+    g = ss.gate(ctx)
+    month = next(x for x in g["tables"] if x["title"].startswith("Monthly"))
+    (chart,) = g["charts"]
+    assert chart["type"] == "bar" and chart["unit"] == "kWh" and chart["title"] == "Monthly kWh (all surfaces)"
+    assert chart["labels"] == [r[0] for r in month["rows"]] and chart["values"] == [r[1] for r in month["rows"]]
+
+
+def test_gate_without_yields_has_no_chart(tmp_path):
+    ctx = _ctx(tmp_path, panels=[panel("a", "roof:R1")], params={})
+    assert ss.gate(ctx)["charts"] == []

@@ -176,7 +176,7 @@ def test_gate_shows_counts_and_plan_png(tmp_path):
     assert t["render_plan"].fn({})["png"].endswith("plan.png")
     ctx.project.step("drawing")["summary"] = "4 walls, no roofs"
     g = SPECS["drawing"].gate(ctx)
-    assert set(g) == {"summary", "metrics", "images", "glb", "tables", "notes"}
+    assert set(g) == {"summary", "metrics", "images", "glb", "tables", "charts", "notes"}
     assert g["summary"] == "4 walls, no roofs" and g["glb"] is None
     assert g["metrics"]["walls"] == 4 and g["metrics"]["roofs"] == 0 and g["metrics"]["has"]["walls"] is True
     assert g["images"] == ["drawing/plan.png"] and (ctx.project.root / "drawing" / "plan.png").stat().st_size > 1000

@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ProjectBuilder</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+    }
+  }
+  </script>
+  <script type="module" src="/static/app.js"></script>
+</head>
+<body>
+  <header>
+    <h1>ProjectBuilder</h1>
+    <nav>
+      <button class="tab active" data-tab="work">Projects</button>
+      <button class="tab" data-tab="lessons">Lessons</button>
+    </nav>
+    <span class="spacer"></span>
+    <span id="project-cost" class="hint"></span>
+    <span id="llm-info" class="hint"></span>
+  </header>
+  <div id="health" class="banner" hidden></div>
+
+  <main id="work" class="tabpage">
+    <aside class="left">
+      <h2>Projects</h2>
+      <ul id="projects"></ul>
+      <form id="new-project">
+        <h3>New project</h3>
+        <label>Name <input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9 _.()\-]{0,79}"></label>
+        <label>Drawing (.dwg or .dxf) <input name="dwg" type="file" accept=".dwg,.dxf" required></label>
+        <label>Prompt <textarea name="prompt" rows="5" required
+          placeholder="What is this building, where is it, what should the BIPV cover?"></textarea></label>
+        <button type="submit">Create and start</button>
+        <p class="error" id="new-error"></p>
+      </form>
+      <form id="upload-input" hidden>
+        <h3>BIPV components file</h3>
+        <p class="hint">The partner's placed components (.json). The BIPV step imports it from input/.</p>
+        <input name="file" type="file" accept=".json" required>
+        <button type="submit">Upload</button>
+        <p class="hint" id="upload-result"></p>
+      </form>
+    </aside>
+
+    <section class="centre">
+      <div id="viewer"></div>
+      <img id="plan" alt="Cleaned plan" hidden>
+      <div id="viewer-tools">
+        <label>Colour
+          <select id="color-mode">
+            <option value="kind">by component kind</option>
+            <option value="yield">by kWh per kWp</option>
+          </select>
+        </label>
+        <label>Day <select id="sun-date"></select></label>
+        <label>Time <input id="sun-time" type="range" min="5" max="19" step="0.25" value="12">
+          <output id="sun-time-out">12:00</output></label>
+      </div>
+      <div id="legend"></div>
+    </section>
+
+    <aside class="right">
+      <h2 id="project-title">No project open</h2>
+      <ol id="steps"></ol>
+      <div id="gate">
+        <h3 id="gate-title"></h3>
+        <p id="gate-summary"></p>
+        <p id="gate-usage" class="hint"></p>
+        <dl id="gate-metrics"></dl>
+        <ul id="gate-problems" class="problems"></ul>
+        <div id="gate-charts"></div>
+        <div id="gate-tables"></div>
+        <ul id="gate-notes" class="notes"></ul>
+        <div id="gate-files"></div>
+        <details id="gate-lessons"><summary>Lessons used</summary><ul></ul></details>
+        <div id="fix-result" hidden></div>
+
+        <div id="question" hidden>
+          <p id="question-text"></p>
+          <textarea id="answer-text" rows="3" placeholder="Your answer"></textarea>
+          <button id="send-answer">Send answer</button>
+        </div>
+
+        <div id="lesson-card" hidden>
+          <h4>Save lesson</h4>
+          <p class="hint">The rule this fix teaches. Edit it, pick where it applies, then save or skip.</p>
+          <textarea id="lesson-rule" rows="3"></textarea>
+          <label>Applies to
+            <select id="lesson-scope">
+              <option value="surface">this surface</option>
+              <option value="project">this project</option>
+              <option value="all">all projects</option>
+            </select>
+          </label>
+          <label id="lesson-surface-label" hidden>Surface (roof or wall id) <input id="lesson-surface"></label>
+          <button id="save-lesson">Save</button>
+          <button id="skip-lesson" class="secondary">Skip</button>
+        </div>
+
+        <div class="actions">
+          <button id="approve" disabled>Approve</button>
+          <button id="rerun" class="secondary" disabled>Re-run</button>
+        </div>
+        <div class="fix">
+          <textarea id="fix-text" rows="3" placeholder="Fix request, e.g. roof R2 drains to the north"></textarea>
+          <button id="apply-fix" disabled>Apply fix</button>
+        </div>
+        <p class="error" id="gate-error"></p>
+      </div>
+    </aside>
+  </main>
+
+  <main id="lessons" class="tabpage" hidden>
+    <h2>Lessons</h2>
+    <table id="lessons-table">
+      <thead><tr><th>Rule</th><th>Step</th><th>Scope</th><th>Project</th><th>Surface</th><th>Kind</th><th></th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </main>
+</body>
+</html>

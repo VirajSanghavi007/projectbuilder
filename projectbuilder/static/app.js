@@ -1,0 +1,354 @@
+// The page: project list, steps and the review gate, lessons tab. State is re-fetched on every event.
+import { Viewer } from "./viewer.js";
+import { barLayout } from "./sunmath.js";
+
+const STEPS = ["drawing", "model", "bipv", "sun", "costing"];
+const TITLES = { drawing: "1. Read + clean drawing", model: "2. 3D model", bipv: "3. BIPV components",
+  sun: "4. Sun path + generation", costing: "5. Costing" };
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;",
+  '"': "&quot;", "'": "&#39;" })[c]);
+const enc = encodeURIComponent;
+
+let viewer = null;
+let current = null;       // project name
+let state = null;         // project state
+let shownStep = null;     // the step whose gate is shown
+let source = null;        // EventSource
+const skipped = new Set(JSON.parse(sessionStorage.getItem("pb-skipped") || "[]"));
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, opts);
+  const body = r.headers.get("content-type")?.includes("json") ? await r.json() : await r.text();
+  if (!r.ok) throw new Error(body?.detail ? (typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail)) : r.statusText);
+  return body;
+}
+const post = (path, json) => api(path, json === undefined ? { method: "POST" } :
+  { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(json) });
+const fileUrl = (rel) => `/api/projects/${enc(current)}/files/${rel.split("/").map(enc).join("/")}`;
+
+// ---------- health ----------
+async function health() {
+  try {
+    const h = await api("/api/health");
+    const missing = [];
+    if (!h.llm) missing.push(`the language model (${h.provider}): set its API key and restart`);
+    if (!h.accoreconsole) missing.push("AutoCAD accoreconsole (needed to read .dwg files)");
+    if (!h.pyrevit) missing.push("pyRevit (needed for the Revit model)");
+    $("llm-info").textContent = h.models && h.models.step
+      ? `${h.provider}: ${h.models.step} (fixes: ${h.models.fix})` : `${h.provider}`;
+    $("health").hidden = !missing.length;
+    $("health").textContent = missing.length ? `Not available: ${missing.join("; ")}.` : "";
+  } catch (e) {
+    $("health").hidden = false;
+    $("health").textContent = `Server not reachable: ${e.message}`;
+  }
+}
+
+// ---------- projects ----------
+async function loadProjects() {
+  const list = await api("/api/projects");
+  $("projects").innerHTML = list.map((p) =>
+    `<li data-name="${esc(p.name)}" class="${p.name === current ? "active" : ""}">${esc(p.name)}</li>`).join("")
+    || '<li class="hint">No projects yet</li>';
+  for (const li of $("projects").querySelectorAll("li[data-name]")) li.onclick = () => openProject(li.dataset.name);
+}
+
+async function openProject(name) {
+  current = name;
+  shownStep = null;
+  if (source) source.close();
+  source = new EventSource(`/api/projects/${enc(name)}/events`);
+  let timer = null;
+  const refetch = () => { clearTimeout(timer); timer = setTimeout(refresh, 150); };
+  source.addEventListener("status", refetch);
+  for (const kind of ["usage", "tool", "tool_error", "text"]) source.addEventListener(kind, refetch);
+  $("upload-input").hidden = false;
+  await loadProjects();
+  await refresh();
+}
+
+async function refresh() {
+  if (!current) return;
+  state = await api(`/api/projects/${enc(current)}`);
+  $("project-title").textContent = state.name;
+  const cost = STEPS.reduce((t, s) => t + (state.steps[s].gate?.usage?.cost_usd || 0), 0);
+  $("project-cost").textContent = `${state.name}: about $${cost.toFixed(2)} so far`;
+  if (!shownStep || !state.steps[shownStep]) shownStep = currentStep();
+  renderSteps();
+  renderGate();
+  await renderViewer();
+}
+
+function currentStep() {
+  return STEPS.find((s) => state.steps[s].status !== "approved") || STEPS[STEPS.length - 1];
+}
+
+function renderSteps() {
+  $("steps").innerHTML = STEPS.map((s) => {
+    const st = state.steps[s].status;
+    return `<li data-step="${s}" class="${s === shownStep ? "current" : ""}">${TITLES[s]}` +
+      `<span class="chip ${st}">${st.replace("_", " ")}</span></li>`;
+  }).join("");
+  for (const li of $("steps").querySelectorAll("li")) li.onclick = () => { shownStep = li.dataset.step; refresh(); };
+}
+
+// ---------- gate ----------
+function renderGate() {
+  const s = state.steps[shownStep];
+  const g = s.gate || {};
+  $("gate-title").textContent = TITLES[shownStep];
+  $("gate-summary").textContent = s.summary || (s.status === "running" ? "Working..." : "");
+  const u = g.usage;
+  $("gate-usage").textContent = u ? `${u.input_tokens + u.cache_read_input_tokens} input, ${u.output_tokens} output tokens` +
+    (u.cost_usd !== undefined ? `, about $${u.cost_usd.toFixed(2)}` : "") : "";
+  $("gate-metrics").innerHTML = Object.entries(g.metrics || {}).map(([k, v]) =>
+    `<dt>${esc(k.replaceAll("_", " "))}</dt><dd>${esc(typeof v === "object" ? JSON.stringify(v) : v)}</dd>`).join("");
+  $("gate-problems").innerHTML = (s.problems || []).map((p) => `<li>${esc(p)}</li>`).join("");
+  $("gate-charts").innerHTML = "";
+  for (const ch of g.charts || []) $("gate-charts").appendChild(barChart(ch));
+  $("gate-tables").innerHTML = (g.tables || []).map((t) => `<h4>${esc(t.title)}</h4><table><thead><tr>` +
+    t.columns.map((c) => `<th>${esc(c)}</th>`).join("") + "</tr></thead><tbody>" +
+    t.rows.map((r) => "<tr>" + r.map((c) => `<td>${esc(c)}</td>`).join("") + "</tr>").join("") +
+    "</tbody></table>").join("");
+  $("gate-notes").innerHTML = (g.notes || []).map((n) => `<li>${esc(n)}</li>`).join("");
+  const files = [...(g.files || []), ...(g.images || []).slice(shownStep === "drawing" ? 1 : 0)];
+  $("gate-files").innerHTML = files.map((f) => /\.png$/i.test(f) ? `<img src="${fileUrl(f)}" alt="${esc(f)}">`
+    : `<a href="${fileUrl(f)}" download>${esc(f)}</a>`).join(" ");
+  const used = s.lessons_used || [];
+  $("gate-lessons").querySelector("summary").textContent = `Lessons used (${used.length})`;
+  $("gate-lessons").querySelector("ul").innerHTML = used.map((id) => `<li data-id="${esc(id)}">${esc(id)}</li>`).join("");
+  fillLessonNames(used);
+  renderFixResult(s.fix_result);
+  $("question").hidden = s.status !== "waiting_human";
+  $("question-text").textContent = s.question || "";
+  const pl = s.proposed_lesson;
+  const key = `${current}|${shownStep}|${s.changed}`;
+  $("lesson-card").hidden = !pl || skipped.has(key);
+  if (pl && document.activeElement !== $("lesson-rule")) {
+    $("lesson-rule").value = pl.rule;
+    $("lesson-scope").value = pl.scope;
+    $("lesson-surface-label").hidden = pl.scope !== "surface";
+  }
+  $("lesson-card").dataset.key = key;
+  $("approve").disabled = s.status !== "at_gate";
+  $("rerun").disabled = s.status === "running" || s.status === "pending" && shownStep !== currentStep();
+  $("apply-fix").disabled = !["at_gate", "approved", "failed"].includes(s.status);
+  $("gate-error").textContent = "";
+}
+
+// One-series column chart (SVG): blue columns, 4 px rounded tops, square at the baseline, hairline grid,
+// a tooltip per column. The table below the chart is its table view.
+const BAR = "#257de0", GRID = "#e1e4e8", INK = "#656d76";
+function barChart(ch) {
+  const W = 370, H = 170, NS = "http://www.w3.org/2000/svg";
+  const L = barLayout(ch.values, W, H);
+  const wrap = document.createElement("div");
+  wrap.className = "chart";
+  const fmt = (v) => Math.round(v).toLocaleString("en-IN");
+  let svg = `<svg xmlns="${NS}" width="${W}" height="${H}" role="img" aria-label="${esc(ch.title)}">`;
+  for (const t of [0, L.max / 2, L.max]) {
+    const y = L.base - (L.max > 0 ? (t / L.max) * L.plotH : 0);
+    svg += `<line x1="${L.left}" x2="${W}" y1="${y}" y2="${y}" stroke="${GRID}" stroke-width="1"/>` +
+      `<text x="${L.left - 6}" y="${y + 4}" text-anchor="end" font-size="10" fill="${INK}">${fmt(t)}</text>`;
+  }
+  L.bars.forEach((b, i) => {
+    const r = Math.min(4, b.w / 2, b.h);
+    const d = b.h <= 0 ? "" : `M${b.x},${L.base} V${b.y + r} Q${b.x},${b.y} ${b.x + r},${b.y} H${b.x + b.w - r} ` +
+      `Q${b.x + b.w},${b.y} ${b.x + b.w},${b.y + r} V${L.base} Z`;
+    svg += `<path d="${d}" fill="${BAR}"/>` +
+      `<rect class="hit" data-i="${i}" x="${b.x - 4}" y="${L.top}" width="${b.w + 8}" height="${L.plotH}" fill="transparent"/>` +
+      `<text x="${b.x + b.w / 2}" y="${H - 4}" text-anchor="middle" font-size="10" fill="${INK}">${esc(ch.labels[i])}</text>`;
+  });
+  wrap.innerHTML = `<h4>${esc(ch.title)}</h4>` + svg + "</svg>";
+  const tip = document.createElement("div");
+  tip.className = "tip";
+  tip.hidden = true;
+  wrap.appendChild(tip);
+  for (const hit of wrap.querySelectorAll("rect.hit")) {
+    const b = L.bars[hit.dataset.i];
+    hit.onmouseenter = () => {
+      tip.textContent = `${ch.labels[hit.dataset.i]}: ${fmt(b.v)} ${ch.unit || ""}`;
+      tip.style.left = `${b.x + b.w / 2}px`;
+      tip.style.top = `${b.y + 24}px`;
+      tip.hidden = false;
+    };
+    hit.onmouseleave = () => { tip.hidden = true; };
+  }
+  return wrap;
+}
+
+function renderFixResult(fr) {
+  const box = $("fix-result");
+  box.hidden = !fr;
+  if (!fr) return;
+  if (fr.ok === false) {
+    box.innerHTML = `<p class="error">${esc(fr.message)}</p>` + (fr.test_output ? `<pre>${esc(fr.test_output)}</pre>` : "");
+  } else {
+    box.innerHTML = `<p>Fix applied${fr.commit ? ` (commit ${esc(fr.commit.slice(0, 7))})` : ""}.</p>` +
+      (fr.diff ? `<details><summary>Code change</summary><pre>${esc(fr.diff)}</pre></details>` : "");
+  }
+}
+
+let lessonNames = {};
+async function fillLessonNames(ids) {
+  if (!ids.length) return;
+  if (ids.some((id) => !(id in lessonNames))) {
+    lessonNames = Object.fromEntries((await api("/api/lessons")).map((l) => [l.id, l.rule]));
+  }
+  for (const li of $("gate-lessons").querySelectorAll("li")) li.textContent = lessonNames[li.dataset.id] || li.dataset.id;
+}
+
+async function act(fn) {
+  try {
+    await fn();
+    await refresh();
+  } catch (e) {
+    $("gate-error").textContent = e.message;
+  }
+}
+
+function wireGate() {
+  const step = () => `/api/projects/${enc(current)}/steps/${shownStep}`;
+  $("approve").onclick = () => act(() => post(`${step()}/approve`));
+  $("rerun").onclick = () => act(() => post(`${step()}/rerun`));
+  $("apply-fix").onclick = () => act(async () => {
+    await post(`${step()}/fix`, { text: $("fix-text").value });
+    $("fix-text").value = "";
+  });
+  $("send-answer").onclick = () => act(async () => {
+    await post(`${step()}/answer`, { text: $("answer-text").value });
+    $("answer-text").value = "";
+  });
+  $("lesson-scope").onchange = () => { $("lesson-surface-label").hidden = $("lesson-scope").value !== "surface"; };
+  $("save-lesson").onclick = () => act(async () => {
+    const scope = $("lesson-scope").value;
+    await post(`${step()}/lesson`, { rule: $("lesson-rule").value, scope,
+      surface: scope === "surface" ? $("lesson-surface").value : null });
+    lessonNames = {};
+  });
+  $("skip-lesson").onclick = () => {
+    skipped.add($("lesson-card").dataset.key);
+    sessionStorage.setItem("pb-skipped", JSON.stringify([...skipped]));
+    $("lesson-card").hidden = true;
+  };
+}
+
+// ---------- viewer ----------
+async function getJson(rel) {
+  try { return await api(fileUrl(rel)); } catch { return null; }
+}
+
+async function renderViewer() {
+  const g = state.steps[shownStep].gate || {};
+  const plan = shownStep === "drawing" && (g.images || [])[0];
+  $("plan").hidden = !plan;
+  $("viewer").hidden = !!plan;
+  $("legend").hidden = !!plan;
+  $("viewer-tools").hidden = !!plan;
+  if (plan) {
+    $("plan").src = fileUrl(plan);
+    return;
+  }
+  if (!g.glb) {
+    viewer.clear();
+    return;
+  }
+  try {
+    await viewer.load(fileUrl(g.glb));
+  } catch (e) {
+    $("gate-error").textContent = `Could not load the 3D model: ${e.message}`;
+    return;
+  }
+  const panels = g.glb.startsWith("bipv/") ? await getJson("bipv/panels.json") : null;
+  viewer.setPanels(panels);
+  const sunpath = g.sunpath ? await getJson(g.sunpath) : null;
+  viewer.setSunPath(sunpath, state.params.north_deg || 0);
+  const days = sunpath ? Object.keys(sunpath.days) : [];
+  if ($("sun-date").dataset.days !== days.join("|")) {
+    $("sun-date").innerHTML = days.map((d) => `<option>${esc(d)}</option>`).join("");
+    $("sun-date").dataset.days = days.join("|");
+    if (days.includes("Jun 21")) $("sun-date").value = "Jun 21";
+  }
+  viewer.setYields(panels, g.yields ? await getJson(g.yields) : null);
+  setSun();
+}
+
+function setSun() {
+  const h = Number($("sun-time").value);
+  $("sun-time-out").textContent = `${String(Math.floor(h)).padStart(2, "0")}:${String(Math.round((h % 1) * 60)).padStart(2, "0")}`;
+  viewer.setSunTime($("sun-date").value || null, h);
+}
+
+// ---------- new project and inputs ----------
+function wireForms() {
+  $("new-project").onsubmit = async (ev) => {
+    ev.preventDefault();
+    $("new-error").textContent = "";
+    try {
+      const fd = new FormData($("new-project"));
+      const p = await api("/api/projects", { method: "POST", body: fd });
+      $("new-project").reset();
+      await openProject(p.name);
+      await post(`/api/projects/${enc(p.name)}/start`);
+      await refresh();
+    } catch (e) {
+      $("new-error").textContent = e.message;
+    }
+  };
+  $("upload-input").onsubmit = async (ev) => {
+    ev.preventDefault();
+    try {
+      const r = await api(`/api/projects/${enc(current)}/inputs`, { method: "POST", body: new FormData($("upload-input")) });
+      $("upload-result").textContent = `Saved as ${r.path}. Re-run the BIPV step to import it.`;
+    } catch (e) {
+      $("upload-result").textContent = e.message;
+    }
+  };
+}
+
+// ---------- lessons tab ----------
+async function loadLessons() {
+  const rows = (await api("/api/lessons")).filter((l) => !l.retired);
+  $("lessons-table").querySelector("tbody").innerHTML = rows.map((l) => `<tr data-id="${esc(l.id)}">` +
+    `<td>${esc(l.rule)}</td><td>${esc(l.step)}</td><td>${esc(l.scope)}</td><td>${esc(l.project)}</td>` +
+    `<td>${esc(l.surface)}</td><td>${esc(l.kind)}</td>` +
+    `<td><button class="secondary edit">Edit</button><button class="secondary retire">Retire</button></td></tr>`).join("");
+  for (const tr of $("lessons-table").querySelectorAll("tbody tr")) {
+    const id = tr.dataset.id;
+    tr.querySelector(".edit").onclick = async () => {
+      const rule = prompt("Rule", tr.cells[0].textContent);
+      if (rule && rule.trim()) {
+        await api(`/api/lessons/${enc(id)}`, { method: "PATCH", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ rule }) });
+        loadLessons();
+      }
+    };
+    tr.querySelector(".retire").onclick = async () => {
+      await api(`/api/lessons/${enc(id)}`, { method: "DELETE" });
+      loadLessons();
+    };
+  }
+}
+
+function wireTabs() {
+  for (const b of document.querySelectorAll("nav .tab")) {
+    b.onclick = () => {
+      for (const x of document.querySelectorAll("nav .tab")) x.classList.toggle("active", x === b);
+      $("work").hidden = b.dataset.tab !== "work";
+      $("lessons").hidden = b.dataset.tab !== "lessons";
+      if (b.dataset.tab === "lessons") loadLessons();
+    };
+  }
+}
+
+// ---------- start ----------
+viewer = new Viewer($("viewer"), $("legend"));
+$("color-mode").onchange = () => viewer.setColorMode($("color-mode").value);
+$("sun-time").oninput = setSun;
+$("sun-date").onchange = setSun;
+wireGate();
+wireForms();
+wireTabs();
+health();
+loadProjects();

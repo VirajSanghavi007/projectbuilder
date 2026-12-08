@@ -43,7 +43,7 @@ class StepSpec:
 
 
 def empty_gate(summary: str = "") -> dict:
-    return {"summary": summary, "metrics": {}, "images": [], "glb": None, "tables": [], "notes": []}
+    return {"summary": summary, "metrics": {}, "images": [], "glb": None, "tables": [], "charts": [], "notes": []}
 
 
 from . import bipv, costing, drawing, model, sun  # noqa: E402  (registers after the classes it uses exist)

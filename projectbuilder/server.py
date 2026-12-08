@@ -203,7 +203,8 @@ def create_app(root: Path, client_factory, revit_factory, pipeline_factory=Pipel
                 health_llm["ok"] = prov != "unknown"
             except Exception:
                 health_llm["ok"] = False
-        return {"llm": health_llm["ok"], "provider": prov, "accoreconsole": Path(ACCORECONSOLE).is_file(),
+        models = ({r: llm.model_for(r, prov) for r in llm.ROLES} if prov != "unknown" else {})
+        return {"llm": health_llm["ok"], "provider": prov, "models": models, "accoreconsole": Path(ACCORECONSOLE).is_file(),
                 "pyrevit": Path(PYREVIT).is_file()}
 
     # ---------- projects ----------
