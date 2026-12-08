@@ -1,0 +1,731 @@
+{
+  "Uuid": "b54fbfeb46385fd98d57bf13b3ddf1f6",
+  "IsCustomNode": false,
+  "Description": "BIPV: link the clean DWG, build roofs and place tiles from fit_tiles JSON",
+  "Name": "BIPV_Build",
+  "ElementResolver": {
+    "ResolutionMap": {}
+  },
+  "Inputs": [
+    {
+      "Id": "f0303f8c308e5d859963e81790db3bd9",
+      "Name": "Scripts folder",
+      "Type": "string",
+      "Type2": "string",
+      "Value": "C:\\Storage\\Projects\\Internship\\workflow\\dynamo",
+      "Description": "Folder holding bipv_revit.py",
+      "SelectedIndex": 0
+    },
+    {
+      "Id": "9d1655ec343955aa8f7918120c06d45d",
+      "Name": "Tile JSON files",
+      "Type": "string",
+      "Type2": "string",
+      "Value": "C:\\Storage\\Projects\\Internship\\workflow\\data\\clean\\R1 tiles.json;C:\\Storage\\Projects\\Internship\\workflow\\data\\clean\\R2 tiles.json;C:\\Storage\\Projects\\Internship\\workflow\\data\\clean\\R3 tiles.json;C:\\Storage\\Projects\\Internship\\workflow\\data\\clean\\R5 tiles.json",
+      "Description": "One or more fit_tiles.py JSON files, separated by ;",
+      "SelectedIndex": 0
+    },
+    {
+      "Id": "f372d76b8dfb572cbb9b0c72dd47b810",
+      "Name": "Clean DWG",
+      "Type": "string",
+      "Type2": "string",
+      "Value": "C:\\Storage\\Projects\\Internship\\workflow\\data\\clean\\Sample roof clean.dwg",
+      "Description": "Cleaned drawing to link (mm, origin to origin)",
+      "SelectedIndex": 0
+    },
+    {
+      "Id": "bc756e0385565d6d9462e184063fb07e",
+      "Name": "Roof level name",
+      "Type": "string",
+      "Type2": "string",
+      "Value": "",
+      "Description": "Level for the roofs; empty = top level",
+      "SelectedIndex": 0
+    },
+    {
+      "Id": "4e300d355f2e56d291a26960a988a167",
+      "Name": "Roof offset mm",
+      "Type": "number",
+      "Type2": "number",
+      "Value": "0.0",
+      "Description": "Roof base offset from the level, mm",
+      "SelectedIndex": 0
+    },
+    {
+      "Id": "2dcbcf86f06c57a49831b626e9c8d0fe",
+      "Name": "Roof type name",
+      "Type": "string",
+      "Type2": "string",
+      "Value": "",
+      "Description": "Roof type; empty = first roof type",
+      "SelectedIndex": 0
+    },
+    {
+      "Id": "48b989d02bb1547c9b18cb77deeeb555",
+      "Name": "Tile family : type",
+      "Type": "string",
+      "Type2": "string",
+      "Value": "",
+      "Description": "Face-based tile family, e.g. 'BIPV Tile : 1200x420'; empty = DirectShape boxes",
+      "SelectedIndex": 0
+    },
+    {
+      "Id": "1dc40d73c99d5e448140de8d2d11035f",
+      "Name": "Link DWG",
+      "Type": "boolean",
+      "Type2": "boolean",
+      "Value": "true",
+      "Description": "Link the clean DWG",
+      "SelectedIndex": 0
+    },
+    {
+      "Id": "0af440b72e1a55309acec267deacdf82",
+      "Name": "Make roofs",
+      "Type": "boolean",
+      "Type2": "boolean",
+      "Value": "true",
+      "Description": "Create footprint roofs",
+      "SelectedIndex": 0
+    },
+    {
+      "Id": "bf0dfc9cf22258ae8b56cc5a6957009c",
+      "Name": "Place tiles",
+      "Type": "boolean",
+      "Type2": "boolean",
+      "Value": "true",
+      "Description": "Place tiles on the roofs",
+      "SelectedIndex": 0
+    },
+    {
+      "Id": "dd92effd2dd95d519b6dbea668bbe3b9",
+      "Name": "Replace previous run",
+      "Type": "boolean",
+      "Type2": "boolean",
+      "Value": "true",
+      "Description": "Delete elements tagged BIPV-AUTO first",
+      "SelectedIndex": 0
+    }
+  ],
+  "Outputs": [
+    {
+      "Id": "65c40c646744508c8760f34dfc01f1b8",
+      "Name": "Build report",
+      "Type": "unknown",
+      "InitialValue": "",
+      "Description": "JSON build report"
+    }
+  ],
+  "Nodes": [
+    {
+      "ConcreteType": "CoreNodeModels.Input.StringInput, CoreNodeModels",
+      "NodeType": "StringInputNode",
+      "Id": "f0303f8c308e5d859963e81790db3bd9",
+      "Inputs": [],
+      "Outputs": [
+        {
+          "Id": "c2d453ddfaed5d39829e3a12b9a08d26",
+          "Name": "",
+          "Description": "Folder holding bipv_revit.py",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Replication": "Disabled",
+      "Description": "Folder holding bipv_revit.py",
+      "InputValue": "C:\\Storage\\Projects\\Internship\\workflow\\dynamo"
+    },
+    {
+      "ConcreteType": "CoreNodeModels.Input.StringInput, CoreNodeModels",
+      "NodeType": "StringInputNode",
+      "Id": "9d1655ec343955aa8f7918120c06d45d",
+      "Inputs": [],
+      "Outputs": [
+        {
+          "Id": "b0b39917947857888193f088c6e49876",
+          "Name": "",
+          "Description": "One or more fit_tiles.py JSON files, separated by ;",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Replication": "Disabled",
+      "Description": "One or more fit_tiles.py JSON files, separated by ;",
+      "InputValue": "C:\\Storage\\Projects\\Internship\\workflow\\data\\clean\\R1 tiles.json;C:\\Storage\\Projects\\Internship\\workflow\\data\\clean\\R2 tiles.json;C:\\Storage\\Projects\\Internship\\workflow\\data\\clean\\R3 tiles.json;C:\\Storage\\Projects\\Internship\\workflow\\data\\clean\\R5 tiles.json"
+    },
+    {
+      "ConcreteType": "CoreNodeModels.Input.StringInput, CoreNodeModels",
+      "NodeType": "StringInputNode",
+      "Id": "f372d76b8dfb572cbb9b0c72dd47b810",
+      "Inputs": [],
+      "Outputs": [
+        {
+          "Id": "80b8704e74c155a29b6862b65ff5d299",
+          "Name": "",
+          "Description": "Cleaned drawing to link (mm, origin to origin)",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Replication": "Disabled",
+      "Description": "Cleaned drawing to link (mm, origin to origin)",
+      "InputValue": "C:\\Storage\\Projects\\Internship\\workflow\\data\\clean\\Sample roof clean.dwg"
+    },
+    {
+      "ConcreteType": "CoreNodeModels.Input.StringInput, CoreNodeModels",
+      "NodeType": "StringInputNode",
+      "Id": "bc756e0385565d6d9462e184063fb07e",
+      "Inputs": [],
+      "Outputs": [
+        {
+          "Id": "544d4fe3a76f5034894fc6131ed49799",
+          "Name": "",
+          "Description": "Level for the roofs; empty = top level",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Replication": "Disabled",
+      "Description": "Level for the roofs; empty = top level",
+      "InputValue": ""
+    },
+    {
+      "ConcreteType": "CoreNodeModels.Input.DoubleInput, CoreNodeModels",
+      "NodeType": "NumberInputNode",
+      "Id": "4e300d355f2e56d291a26960a988a167",
+      "Inputs": [],
+      "Outputs": [
+        {
+          "Id": "f4b9e2f322f151a7a3d8a9dbbaa73741",
+          "Name": "",
+          "Description": "Roof base offset from the level, mm",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Replication": "Disabled",
+      "Description": "Roof base offset from the level, mm",
+      "InputValue": 0.0,
+      "NumberType": "Double"
+    },
+    {
+      "ConcreteType": "CoreNodeModels.Input.StringInput, CoreNodeModels",
+      "NodeType": "StringInputNode",
+      "Id": "2dcbcf86f06c57a49831b626e9c8d0fe",
+      "Inputs": [],
+      "Outputs": [
+        {
+          "Id": "99916530e79a589ab367b89ce7eeb106",
+          "Name": "",
+          "Description": "Roof type; empty = first roof type",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Replication": "Disabled",
+      "Description": "Roof type; empty = first roof type",
+      "InputValue": ""
+    },
+    {
+      "ConcreteType": "CoreNodeModels.Input.StringInput, CoreNodeModels",
+      "NodeType": "StringInputNode",
+      "Id": "48b989d02bb1547c9b18cb77deeeb555",
+      "Inputs": [],
+      "Outputs": [
+        {
+          "Id": "a18794194aff5b6fb53a4df92621c9d3",
+          "Name": "",
+          "Description": "Face-based tile family, e.g. 'BIPV Tile : 1200x420'; empty = DirectShape boxes",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Replication": "Disabled",
+      "Description": "Face-based tile family, e.g. 'BIPV Tile : 1200x420'; empty = DirectShape boxes",
+      "InputValue": ""
+    },
+    {
+      "ConcreteType": "CoreNodeModels.Input.BoolSelector, CoreNodeModels",
+      "NodeType": "BooleanInputNode",
+      "Id": "1dc40d73c99d5e448140de8d2d11035f",
+      "Inputs": [],
+      "Outputs": [
+        {
+          "Id": "6b256ea9f5e95f209983dc16ef10c6fe",
+          "Name": "",
+          "Description": "Link the clean DWG",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Replication": "Disabled",
+      "Description": "Link the clean DWG",
+      "InputValue": true
+    },
+    {
+      "ConcreteType": "CoreNodeModels.Input.BoolSelector, CoreNodeModels",
+      "NodeType": "BooleanInputNode",
+      "Id": "0af440b72e1a55309acec267deacdf82",
+      "Inputs": [],
+      "Outputs": [
+        {
+          "Id": "7fc0b02c283e5bd582f51c0d34cc2976",
+          "Name": "",
+          "Description": "Create footprint roofs",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Replication": "Disabled",
+      "Description": "Create footprint roofs",
+      "InputValue": true
+    },
+    {
+      "ConcreteType": "CoreNodeModels.Input.BoolSelector, CoreNodeModels",
+      "NodeType": "BooleanInputNode",
+      "Id": "bf0dfc9cf22258ae8b56cc5a6957009c",
+      "Inputs": [],
+      "Outputs": [
+        {
+          "Id": "c48c8fc20c285224a15eb63d9228d8a2",
+          "Name": "",
+          "Description": "Place tiles on the roofs",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Replication": "Disabled",
+      "Description": "Place tiles on the roofs",
+      "InputValue": true
+    },
+    {
+      "ConcreteType": "CoreNodeModels.Input.BoolSelector, CoreNodeModels",
+      "NodeType": "BooleanInputNode",
+      "Id": "dd92effd2dd95d519b6dbea668bbe3b9",
+      "Inputs": [],
+      "Outputs": [
+        {
+          "Id": "2d39a1b8f5fa563e998a661d62a8cc6c",
+          "Name": "",
+          "Description": "Delete elements tagged BIPV-AUTO first",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Replication": "Disabled",
+      "Description": "Delete elements tagged BIPV-AUTO first",
+      "InputValue": true
+    },
+    {
+      "ConcreteType": "PythonNodeModels.PythonNode, PythonNodeModels",
+      "NodeType": "PythonScriptNode",
+      "Id": "eca1c9589225514681d11009312229b2",
+      "Code": "# BIPV build: logic lives in bipv_revit.py / bipv_core.py in the scripts folder (IN[0]).\nimport sys, importlib\nfolder = IN[0]\nif folder not in sys.path:\n    sys.path.insert(0, folder)\nimport bipv_core, bipv_revit\nimportlib.reload(bipv_core)\nimportlib.reload(bipv_revit)\nOUT = bipv_revit.dynamo_main(IN[1:])\n",
+      "Engine": "PythonNet3",
+      "EngineName": "PythonNet3",
+      "VariableInputPorts": true,
+      "Inputs": [
+        {
+          "Id": "30d297acb02e5b549343e2f8d0c14de0",
+          "Name": "IN[0]",
+          "Description": "Input #0",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        },
+        {
+          "Id": "ab7b1f7c04ba5846834fcf16aec24f19",
+          "Name": "IN[1]",
+          "Description": "Input #1",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        },
+        {
+          "Id": "3c697529a7725f2a8e6a8d7f89f01860",
+          "Name": "IN[2]",
+          "Description": "Input #2",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        },
+        {
+          "Id": "533d9f2c0f5e50deb3ea698e4a171677",
+          "Name": "IN[3]",
+          "Description": "Input #3",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        },
+        {
+          "Id": "4343f85a5d2356f3b36e971aac3c1053",
+          "Name": "IN[4]",
+          "Description": "Input #4",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        },
+        {
+          "Id": "49793f5844a65568a23f580ed4eedcbd",
+          "Name": "IN[5]",
+          "Description": "Input #5",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        },
+        {
+          "Id": "b93ed2ad790b5e108315dcef92d61202",
+          "Name": "IN[6]",
+          "Description": "Input #6",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        },
+        {
+          "Id": "28985b897e5e569baaa2f5a34f1ff6f4",
+          "Name": "IN[7]",
+          "Description": "Input #7",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        },
+        {
+          "Id": "c38adc2b1c445b47b01a2d831dc35572",
+          "Name": "IN[8]",
+          "Description": "Input #8",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        },
+        {
+          "Id": "5ff170ce34515325a61f9fa32be42172",
+          "Name": "IN[9]",
+          "Description": "Input #9",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        },
+        {
+          "Id": "83426d6434a2515c98ef78334a534a04",
+          "Name": "IN[10]",
+          "Description": "Input #10",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Outputs": [
+        {
+          "Id": "c9f777bf3c985e3fac67817688c99f01",
+          "Name": "OUT",
+          "Description": "Result of the python script",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Replication": "Disabled",
+      "Description": "Runs an embedded Python script."
+    },
+    {
+      "ConcreteType": "CoreNodeModels.Watch, CoreNodeModels",
+      "NodeType": "ExtensionNode",
+      "Id": "65c40c646744508c8760f34dfc01f1b8",
+      "WatchWidth": 600.0,
+      "WatchHeight": 400.0,
+      "Inputs": [
+        {
+          "Id": "01b410d5fa8f54cabc58cc4c948d611c",
+          "Name": "",
+          "Description": "Node to show output from",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Outputs": [
+        {
+          "Id": "6159eb7597905d4693ba354726fca883",
+          "Name": "",
+          "Description": "Node output",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Replication": "Disabled",
+      "Description": "Visualizes a node's output"
+    }
+  ],
+  "Connectors": [
+    {
+      "Start": "c2d453ddfaed5d39829e3a12b9a08d26",
+      "End": "30d297acb02e5b549343e2f8d0c14de0",
+      "Id": "6088bfdb0e995b34a922dc50bbe5f60f",
+      "IsHidden": "False"
+    },
+    {
+      "Start": "b0b39917947857888193f088c6e49876",
+      "End": "ab7b1f7c04ba5846834fcf16aec24f19",
+      "Id": "d63e9b3c8d9656bebee54adfcd447850",
+      "IsHidden": "False"
+    },
+    {
+      "Start": "80b8704e74c155a29b6862b65ff5d299",
+      "End": "3c697529a7725f2a8e6a8d7f89f01860",
+      "Id": "6dfe663475375becb94df1c6deb7e802",
+      "IsHidden": "False"
+    },
+    {
+      "Start": "544d4fe3a76f5034894fc6131ed49799",
+      "End": "533d9f2c0f5e50deb3ea698e4a171677",
+      "Id": "630f6e8fc7355816b0dc40e4bd15dd34",
+      "IsHidden": "False"
+    },
+    {
+      "Start": "f4b9e2f322f151a7a3d8a9dbbaa73741",
+      "End": "4343f85a5d2356f3b36e971aac3c1053",
+      "Id": "10f538b0adec572f806cbdc070ba767f",
+      "IsHidden": "False"
+    },
+    {
+      "Start": "99916530e79a589ab367b89ce7eeb106",
+      "End": "49793f5844a65568a23f580ed4eedcbd",
+      "Id": "e32a98268cbf5fb8b2fa54203612a1a0",
+      "IsHidden": "False"
+    },
+    {
+      "Start": "a18794194aff5b6fb53a4df92621c9d3",
+      "End": "b93ed2ad790b5e108315dcef92d61202",
+      "Id": "0b72703cfc9d5811b9add8f2828a1afd",
+      "IsHidden": "False"
+    },
+    {
+      "Start": "6b256ea9f5e95f209983dc16ef10c6fe",
+      "End": "28985b897e5e569baaa2f5a34f1ff6f4",
+      "Id": "b2ed0fb499ef5f77a05091d00235cc3b",
+      "IsHidden": "False"
+    },
+    {
+      "Start": "7fc0b02c283e5bd582f51c0d34cc2976",
+      "End": "c38adc2b1c445b47b01a2d831dc35572",
+      "Id": "4fe4bbe7caa254dabcfeaf8adbd0c558",
+      "IsHidden": "False"
+    },
+    {
+      "Start": "c48c8fc20c285224a15eb63d9228d8a2",
+      "End": "5ff170ce34515325a61f9fa32be42172",
+      "Id": "c1273db13c9a5cdfa9f7754f9fd133c1",
+      "IsHidden": "False"
+    },
+    {
+      "Start": "2d39a1b8f5fa563e998a661d62a8cc6c",
+      "End": "83426d6434a2515c98ef78334a534a04",
+      "Id": "20fc3afd08cb513f9ec0f74d72146f00",
+      "IsHidden": "False"
+    },
+    {
+      "Start": "c9f777bf3c985e3fac67817688c99f01",
+      "End": "01b410d5fa8f54cabc58cc4c948d611c",
+      "Id": "45cbf1483c1954efacdb124af7c3eb4d",
+      "IsHidden": "False"
+    }
+  ],
+  "Dependencies": [],
+  "NodeLibraryDependencies": [],
+  "Bindings": [],
+  "View": {
+    "Dynamo": {
+      "ScaleFactor": 1.0,
+      "HasRunWithoutCrash": false,
+      "IsVisibleInDynamoLibrary": true,
+      "Version": "3.0.0.0",
+      "RunType": "Manual",
+      "RunPeriod": "1000"
+    },
+    "Camera": {
+      "Name": "Background Preview",
+      "EyeX": -17.0,
+      "EyeY": 24.0,
+      "EyeZ": 50.0,
+      "LookX": 12.0,
+      "LookY": -13.0,
+      "LookZ": -58.0,
+      "UpX": 0.0,
+      "UpY": 1.0,
+      "UpZ": 0.0
+    },
+    "NodeViews": [
+      {
+        "Id": "f0303f8c308e5d859963e81790db3bd9",
+        "Name": "Scripts folder",
+        "IsSetAsInput": true,
+        "IsSetAsOutput": false,
+        "Excluded": false,
+        "ShowGeometry": true,
+        "X": 0.0,
+        "Y": 0.0
+      },
+      {
+        "Id": "9d1655ec343955aa8f7918120c06d45d",
+        "Name": "Tile JSON files",
+        "IsSetAsInput": true,
+        "IsSetAsOutput": false,
+        "Excluded": false,
+        "ShowGeometry": true,
+        "X": 0.0,
+        "Y": 110.0
+      },
+      {
+        "Id": "f372d76b8dfb572cbb9b0c72dd47b810",
+        "Name": "Clean DWG",
+        "IsSetAsInput": true,
+        "IsSetAsOutput": false,
+        "Excluded": false,
+        "ShowGeometry": true,
+        "X": 0.0,
+        "Y": 220.0
+      },
+      {
+        "Id": "bc756e0385565d6d9462e184063fb07e",
+        "Name": "Roof level name",
+        "IsSetAsInput": true,
+        "IsSetAsOutput": false,
+        "Excluded": false,
+        "ShowGeometry": true,
+        "X": 0.0,
+        "Y": 330.0
+      },
+      {
+        "Id": "4e300d355f2e56d291a26960a988a167",
+        "Name": "Roof offset mm",
+        "IsSetAsInput": true,
+        "IsSetAsOutput": false,
+        "Excluded": false,
+        "ShowGeometry": true,
+        "X": 0.0,
+        "Y": 440.0
+      },
+      {
+        "Id": "2dcbcf86f06c57a49831b626e9c8d0fe",
+        "Name": "Roof type name",
+        "IsSetAsInput": true,
+        "IsSetAsOutput": false,
+        "Excluded": false,
+        "ShowGeometry": true,
+        "X": 0.0,
+        "Y": 550.0
+      },
+      {
+        "Id": "48b989d02bb1547c9b18cb77deeeb555",
+        "Name": "Tile family : type",
+        "IsSetAsInput": true,
+        "IsSetAsOutput": false,
+        "Excluded": false,
+        "ShowGeometry": true,
+        "X": 0.0,
+        "Y": 660.0
+      },
+      {
+        "Id": "1dc40d73c99d5e448140de8d2d11035f",
+        "Name": "Link DWG",
+        "IsSetAsInput": true,
+        "IsSetAsOutput": false,
+        "Excluded": false,
+        "ShowGeometry": true,
+        "X": 0.0,
+        "Y": 770.0
+      },
+      {
+        "Id": "0af440b72e1a55309acec267deacdf82",
+        "Name": "Make roofs",
+        "IsSetAsInput": true,
+        "IsSetAsOutput": false,
+        "Excluded": false,
+        "ShowGeometry": true,
+        "X": 0.0,
+        "Y": 880.0
+      },
+      {
+        "Id": "bf0dfc9cf22258ae8b56cc5a6957009c",
+        "Name": "Place tiles",
+        "IsSetAsInput": true,
+        "IsSetAsOutput": false,
+        "Excluded": false,
+        "ShowGeometry": true,
+        "X": 0.0,
+        "Y": 990.0
+      },
+      {
+        "Id": "dd92effd2dd95d519b6dbea668bbe3b9",
+        "Name": "Replace previous run",
+        "IsSetAsInput": true,
+        "IsSetAsOutput": false,
+        "Excluded": false,
+        "ShowGeometry": true,
+        "X": 0.0,
+        "Y": 1100.0
+      },
+      {
+        "Id": "eca1c9589225514681d11009312229b2",
+        "Name": "BIPV build (Revit)",
+        "IsSetAsInput": false,
+        "IsSetAsOutput": false,
+        "Excluded": false,
+        "ShowGeometry": true,
+        "X": 450.0,
+        "Y": 400.0
+      },
+      {
+        "Id": "65c40c646744508c8760f34dfc01f1b8",
+        "Name": "Build report",
+        "IsSetAsInput": false,
+        "IsSetAsOutput": true,
+        "Excluded": false,
+        "ShowGeometry": true,
+        "X": 750.0,
+        "Y": 400.0
+      }
+    ],
+    "Annotations": [],
+    "X": 0.0,
+    "Y": 0.0,
+    "Zoom": 0.8
+  }
+}

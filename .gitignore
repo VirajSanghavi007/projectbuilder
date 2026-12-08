@@ -1,0 +1,10 @@
+/projects/
+/lessons/
+/data/
+/revit/
+/corrections/
+/.superpowers/
+*.rvt
+*.dwg
+__pycache__/
+.pytest_cache/
