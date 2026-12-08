@@ -1,0 +1,326 @@
+"""The local web app: FastAPI on 127.0.0.1 serving the UI, the project API and a server-sent event stream.
+
+    app = create_app(ROOT, client_factory=..., revit_factory=...)
+
+One Pipeline (one worker thread) per project. Project state is read from state.json on disk (saved atomically
+by the worker), never from the live dict, so a request never races the worker. Events from the pipeline go to
+an EventHub: every open event stream of that project gets them; events sent while no stream is open wait for
+the next one. A step that stops for the reviewer (a question or the gate) also raises a Windows toast.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import queue
+import shutil
+import tempfile
+import threading
+from collections import defaultdict, deque
+from dataclasses import asdict
+from pathlib import Path
+
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, field_validator
+
+from projectbuilder import llm
+from projectbuilder.lessons import LessonStore
+from projectbuilder.project import STEPS, TITLES, Project, check_name
+from projectbuilder.revit_job import PYREVIT
+from projectbuilder.runner import Pipeline
+
+ROOT = Path(__file__).resolve().parents[1]
+STATIC = Path(__file__).resolve().parent / "static"
+ACCORECONSOLE = Path(os.environ.get("ACCORECONSOLE", r"C:\Program Files\Autodesk\AutoCAD 2027\accoreconsole.exe"))
+DRAWING_SUFFIXES = (".dwg", ".dxf")
+INPUT_SUFFIXES = (".json",)          # the partner's BIPV components file (docs/formats/bipv-components.md)
+LESSON_FIELDS = {"rule", "step", "scope", "project", "surface", "setting", "retired"}
+STOP_TEXT = {"waiting_human": "a question is waiting for you", "at_gate": "ready for your review"}
+KEEPALIVE_S = 15
+
+
+def notify(title: str, text: str) -> None:
+    """Windows toast; does nothing if win11toast is missing or fails. Runs on its own thread (it can block)."""
+    try:
+        from win11toast import notify as toast
+    except Exception:
+        return
+
+    def show():
+        try:
+            toast(title, text)
+        except Exception:
+            pass
+    threading.Thread(target=show, daemon=True).start()
+
+
+class EventHub:
+    def __init__(self, backlog: int = 500):
+        self._subs: dict[str, list[queue.Queue]] = defaultdict(list)
+        self._waiting: dict[str, deque] = defaultdict(lambda: deque(maxlen=backlog))
+        self._lock = threading.Lock()
+
+    def subscribe(self, name: str) -> queue.Queue:
+        q: queue.Queue = queue.Queue()
+        with self._lock:
+            while self._waiting[name]:
+                q.put(self._waiting[name].popleft())
+            self._subs[name].append(q)
+        return q
+
+    def unsubscribe(self, name: str, q: queue.Queue) -> None:
+        with self._lock:
+            if q in self._subs[name]:
+                self._subs[name].remove(q)
+
+    def publish(self, name: str, kind: str, data: dict) -> None:
+        with self._lock:
+            subs = list(self._subs[name])
+            if not subs:
+                self._waiting[name].append((kind, data))
+        for q in subs:
+            q.put((kind, data))
+
+    def stream(self, name: str, once: bool = False):
+        q = self.subscribe(name)
+        try:
+            while True:
+                try:
+                    kind, data = q.get(timeout=KEEPALIVE_S)
+                except queue.Empty:
+                    yield ": keepalive\n\n"
+                    continue
+                yield f"event: {kind}\ndata: {json.dumps(data, default=str)}\n\n"
+                if once:
+                    return
+        finally:
+            self.unsubscribe(name, q)
+
+
+class TextIn(BaseModel):
+    text: str
+
+    @field_validator("text")
+    @classmethod
+    def not_blank(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("text is empty")
+        return v
+
+
+class LessonIn(BaseModel):
+    rule: str
+    scope: str
+    surface: str | None = None
+    setting: dict | None = None
+
+
+def create_app(root: Path, client_factory, revit_factory, pipeline_factory=Pipeline) -> FastAPI:
+    root = Path(root)
+    projects_dir = root / "projects"
+    app = FastAPI(title="ProjectBuilder")
+    lessons = LessonStore(root / "lessons" / "lessons.json", corrections_path=root / "corrections" / "corrections.xlsx")
+    lessons.ensure_seeded()
+    hub = EventHub()
+    app.state.lessons, app.state.hub = lessons, hub
+    lock = threading.Lock()
+    pipelines: dict[str, object] = {}
+    shared: dict[str, object] = {}
+    health_llm: dict[str, object] = {}
+
+    # ---------- helpers ----------
+    def client():
+        with lock:
+            if "client" not in shared:
+                shared["client"] = client_factory()
+            return shared["client"]
+
+    def project_root(name: str) -> Path:
+        try:
+            check_name(name)
+        except ValueError:
+            raise HTTPException(404, f"no project {name!r}") from None
+        r = projects_dir / name
+        if not (r / "state.json").is_file():
+            raise HTTPException(404, f"no project {name!r}")
+        return r
+
+    def on_event_for(name: str):
+        def on_event(kind: str, data: dict) -> None:
+            hub.publish(name, kind, data)
+            if kind == "status" and data.get("status") in STOP_TEXT:
+                step = data.get("step", "")
+                notify(f"ProjectBuilder: {name}", f"{TITLES.get(step, step)}: {STOP_TEXT[data['status']]}")
+        return on_event
+
+    def pipeline(name: str):
+        r = project_root(name)
+        with lock:   # held while the pipeline is made, so a project never gets two workers
+            if name not in pipelines:
+                # Project.open turns a step left "running" by a crash into "failed"; that is only safe here,
+                # before this project has a worker.
+                c = shared["client"] = shared["client"] if "client" in shared else client_factory()
+                rv = shared["revit"] = shared["revit"] if "revit" in shared else revit_factory()
+                pipelines[name] = pipeline_factory(Project.open(r), c, lessons, rv, on_event_for(name))
+            return pipelines[name]
+
+    def act(name: str, step: str, method: str, *args):
+        if step not in STEPS:
+            raise HTTPException(404, f"no step {step!r}")
+        p = pipeline(name)
+        try:
+            getattr(p, method)(step, *args)
+        except ValueError as e:
+            raise HTTPException(409, str(e)) from None
+        return {"ok": True}
+
+    def read_state(r: Path) -> dict:
+        return json.loads((r / "state.json").read_text(encoding="utf-8"))
+
+    # ---------- UI ----------
+    @app.get("/", response_class=HTMLResponse)
+    def index():
+        page = STATIC / "index.html"
+        if page.is_file():
+            return FileResponse(page)
+        return HTMLResponse("<!doctype html><title>ProjectBuilder</title><p>The UI is not built yet.</p>")
+
+    if STATIC.is_dir():
+        app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+    # ---------- health ----------
+    @app.get("/api/health")
+    def health():
+        try:
+            prov = llm.provider()
+        except ValueError:
+            prov = "unknown"
+        if "ok" not in health_llm:
+            try:
+                client().models.retrieve(llm.model_for("step", prov if prov != "unknown" else "openai"))
+                health_llm["ok"] = prov != "unknown"
+            except Exception:
+                health_llm["ok"] = False
+        return {"llm": health_llm["ok"], "provider": prov, "accoreconsole": Path(ACCORECONSOLE).is_file(),
+                "pyrevit": Path(PYREVIT).is_file()}
+
+    # ---------- projects ----------
+    @app.get("/api/projects")
+    def list_projects():
+        if not projects_dir.is_dir():
+            return []
+        out = []
+        for d in sorted(projects_dir.iterdir()):
+            if (d / "state.json").is_file():
+                s = read_state(d)
+                out.append({"name": s["name"], "created": s.get("created"),
+                            "steps": {k: v["status"] for k, v in s["steps"].items()}})
+        return out
+
+    @app.post("/api/projects")
+    def create_project(name: str = Form(...), prompt: str = Form(...), dwg: UploadFile = File(...)):
+        filename = Path(dwg.filename or "").name
+        if Path(filename).suffix.lower() not in DRAWING_SUFFIXES:
+            raise HTTPException(400, "the drawing must be a .dwg or .dxf file")
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / filename
+            with open(src, "wb") as f:
+                shutil.copyfileobj(dwg.file, f)
+            try:
+                p = Project.create(projects_dir, name, src, prompt)
+            except ValueError as e:
+                raise HTTPException(400, str(e)) from None
+        return p.state
+
+    @app.get("/api/projects/{name}")
+    def get_project(name: str):
+        return read_state(project_root(name))
+
+    @app.post("/api/projects/{name}/start")
+    def start(name: str):
+        return act(name, STEPS[0], "run_step")
+
+    @app.post("/api/projects/{name}/inputs")
+    def upload_input(name: str, file: UploadFile = File(...)):
+        r = project_root(name)
+        filename = Path((file.filename or "").replace("\\", "/")).name
+        if not filename or Path(filename).suffix.lower() not in INPUT_SUFFIXES:
+            raise HTTPException(400, f"inputs must be {', '.join(INPUT_SUFFIXES)} files (the BIPV components file)")
+        dest = r / "input" / filename
+        with open(dest, "wb") as f:
+            shutil.copyfileobj(file.file, f)
+        return {"path": f"input/{filename}"}
+
+    @app.get("/api/projects/{name}/files/{path:path}")
+    def project_file(name: str, path: str):
+        r = project_root(name).resolve()
+        try:
+            target = (r / path).resolve()
+            target.relative_to(r)
+        except (ValueError, OSError):
+            raise HTTPException(404, "not found") from None
+        if not target.is_file():
+            raise HTTPException(404, "not found")
+        return FileResponse(target)
+
+    @app.get("/api/projects/{name}/events")
+    def events(name: str, once: int = 0):
+        project_root(name)
+        return StreamingResponse(hub.stream(name, once=bool(once)), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache"})
+
+    # ---------- steps ----------
+    @app.post("/api/projects/{name}/steps/{step}/approve")
+    def approve(name: str, step: str):
+        return act(name, step, "approve")
+
+    @app.post("/api/projects/{name}/steps/{step}/rerun")
+    def rerun(name: str, step: str):
+        return act(name, step, "rerun")
+
+    @app.post("/api/projects/{name}/steps/{step}/fix")
+    def fix(name: str, step: str, body: TextIn):
+        return act(name, step, "fix", body.text)
+
+    @app.post("/api/projects/{name}/steps/{step}/answer")
+    def answer(name: str, step: str, body: TextIn):
+        return act(name, step, "answer", body.text)
+
+    @app.post("/api/projects/{name}/steps/{step}/lesson")
+    def lesson(name: str, step: str, body: LessonIn):
+        if step not in STEPS:
+            raise HTTPException(404, f"no step {step!r}")
+        try:
+            x = pipeline(name).save_lesson(step, body.rule, body.scope, body.surface, body.setting)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        return {"id": x.id, "rule": x.rule}
+
+    # ---------- lessons ----------
+    @app.get("/api/lessons")
+    def list_lessons():
+        return [asdict(x) for x in lessons.all()]
+
+    @app.patch("/api/lessons/{id_}")
+    def patch_lesson(id_: str, body: dict):
+        bad = set(body) - LESSON_FIELDS
+        if bad:
+            raise HTTPException(400, f"cannot change {', '.join(sorted(bad))}")
+        try:
+            return asdict(lessons.update(id_, **body))
+        except KeyError:
+            raise HTTPException(404, f"no lesson {id_!r}") from None
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+
+    @app.delete("/api/lessons/{id_}")
+    def retire_lesson(id_: str):
+        try:
+            lessons.retire(id_)
+        except KeyError:
+            raise HTTPException(404, f"no lesson {id_!r}") from None
+        return {"ok": True}
+
+    return app

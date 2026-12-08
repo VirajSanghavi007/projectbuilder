@@ -58,6 +58,8 @@ class Pipeline:
                 u = self._usage.setdefault(step, {k: 0 for k in USAGE_KEYS})
                 for k in USAGE_KEYS:
                     u[k] += data.get(k, 0)
+                if data.get("cost_usd") is not None:   # None: a model without a price
+                    u["cost_usd"] = u.get("cost_usd", 0.0) + data["cost_usd"]
                 with open(self.project.root / "log" / "usage.jsonl", "a", encoding="utf-8") as f:
                     f.write(json.dumps({"t": _now(), "step": step, **data}) + "\n")
             self.project.log_event(step, kind, data)

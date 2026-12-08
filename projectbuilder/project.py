@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 from pathlib import Path
 
 STEPS = ("drawing", "model", "bipv", "sun", "costing")
@@ -22,6 +23,7 @@ TITLES = {"drawing": "Read + clean drawing", "model": "3D model", "bipv": "BIPV 
           "sun": "Sun path + generation", "costing": "Costing sheet"}
 STATUSES = ("pending", "running", "waiting_human", "at_gate", "approved", "stale", "failed")
 INTERRUPTED = "interrupted, press Re-run"
+SAVE_RETRY_S = 5.0
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.()-]{0,79}$")
 
 
@@ -96,10 +98,24 @@ class Project:
 
     # ---------- state ----------
     def save(self) -> None:
+        """Atomic: write a temp file, then replace. On Windows the replace fails while a reader (the server) has
+        state.json open, so it retries for up to SAVE_RETRY_S."""
         fd, tmp = tempfile.mkstemp(dir=self.root, suffix=".tmp")
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(self.state, f, indent=1, default=str)
-        os.replace(tmp, self.root / "state.json")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(self.state, f, indent=1, default=str)
+            deadline = time.monotonic() + SAVE_RETRY_S
+            while True:
+                try:
+                    os.replace(tmp, self.root / "state.json")
+                    return
+                except PermissionError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.02)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
 
     def step(self, step: str) -> dict:
         if step not in STEPS:

@@ -463,3 +463,11 @@ def test_save_lesson_clears_the_proposal_on_the_worker(env):
     gate.set()
     pipe._pool.submit(lambda: None).result()
     assert st(env, "drawing")["proposed_lesson"] is None
+
+
+def test_gate_shows_estimated_cost_of_the_step(env):
+    pipe, _ = make(env, [msg(tool("echo", {"x": "a"})), finish("x")])
+    pipe.run_step("drawing").result()
+    u = st(env, "drawing")["gate"]["usage"]
+    # two calls of 100 input + 20 output tokens on claude-opus-5-5 ($4 in, $20 out per million)
+    assert u["cost_usd"] == pytest.approx(2 * (100 * 4 + 20 * 20) / 1e6)

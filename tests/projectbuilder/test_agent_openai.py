@@ -211,3 +211,8 @@ def test_live_openai_echo_tool_and_finish(openai_available, role):
                   [{"role": "user", "content": "Start."}], [echo], lambda k, d: None,
                   model=llm.model_for(role, "openai"))
     assert r.status == "finished" and seen == ["ping"]
+
+
+def test_claude_model_has_a_price():
+    assert llm.cost_usd("claude-opus-5-5", {"input_tokens": 1e6, "output_tokens": 1e6,
+                                            "cache_read_input_tokens": 1e6}) == pytest.approx(4 + 0.20 + 20)

@@ -19,8 +19,11 @@ OPENAI_FIX_MODEL = "gpt-6.2-astra"
 CLAUDE_MODEL = "claude-opus-5-5"
 
 # USD per million tokens: (fresh input, cached input, output). Check https://openai.com/api/pricing and
-# https://www.anthropic.com/pricing before trusting a bill; these are estimates for the usage log.
+# https://www.anthropic.com/pricing before trusting a bill; these are estimates for the usage log (cache writes
+# are counted at the fresh input price; Claude bills them 25% higher). Claude Opus 5.5 from Anthropic's model
+# table, 2026-11-03.
 PRICES: dict[str, tuple[float, float, float]] = {
+    "claude-opus-5-5": (4.0, 0.20, 20.0),
     "gpt-6.2-astra": (8.0, 0.40, 40.0),
     "gpt-6.2-sol": (2.0, 0.20, 10.0),
 }

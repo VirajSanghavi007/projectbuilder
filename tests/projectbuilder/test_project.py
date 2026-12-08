@@ -101,3 +101,35 @@ def test_list_projects(tmp_path, dwg):
     Project.create(tmp_path, "B", dwg, "x")
     Project.create(tmp_path, "A", dwg, "x")
     assert [p.name for p in Project.list(tmp_path)] == ["A", "B"]
+
+
+def test_save_waits_for_a_reader_holding_state_json(tmp_path):
+    """On Windows a reader with state.json open makes os.replace fail with Access denied; save must retry."""
+    import threading
+    import time
+    dwg = tmp_path / "plan.dxf"
+    dwg.write_text("0\nEOF\n")
+    p = Project.create(tmp_path, "A", dwg, "x")
+    f = open(p.root / "state.json", encoding="utf-8")
+    threading.Timer(0.3, f.close).start()
+    t0 = time.time()
+    p.set_status("drawing", "at_gate")
+    assert json.loads((p.root / "state.json").read_text())["steps"]["drawing"]["status"] == "at_gate"
+    assert not list(p.root.glob("*.tmp"))
+    assert time.time() - t0 < 3
+
+
+def test_save_gives_up_after_its_retries(tmp_path, monkeypatch):
+    import os
+    from projectbuilder import project as project_mod
+    dwg = tmp_path / "plan.dxf"
+    dwg.write_text("0\nEOF\n")
+    p = Project.create(tmp_path, "A", dwg, "x")
+
+    def denied(a, b):
+        raise PermissionError(5, "Access is denied")
+    monkeypatch.setattr(project_mod.os, "replace", denied)
+    monkeypatch.setattr(project_mod, "SAVE_RETRY_S", 0.05)
+    with pytest.raises(PermissionError):
+        p.save()
+    assert not list(p.root.glob("*.tmp"))
