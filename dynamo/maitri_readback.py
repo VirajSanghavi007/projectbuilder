@@ -4,8 +4,8 @@
     pyrevit run dynamo\\maitri_readback.py <any scratch .rvt> --revit=2027
 
 pyrevit run needs a model argument but does not open it for CPython scripts, so this script reads a temp
-copy of revit/Maitri.rvt (env MAITRI_READBACK_RVT picks another file) and never saves anything. Writes revit/checks/maitri_readback.json (env MAITRI_READBACK_OUT
-overrides it); compare with `python tools/verify_maitri.py revit ...`.
+copy of revit/Maitri.rvt (the global RVT or env MAITRI_READBACK_RVT picks another file) and never saves anything. Writes revit/checks/maitri_readback.json (the global OUT or env MAITRI_READBACK_OUT
+overrides it); it ends with "done": true; compare with `python tools/verify_maitri.py revit ...`.
 """
 import json
 import math
@@ -21,8 +21,9 @@ import Autodesk.Revit.DB as DB
 
 FT = 304.8
 ROOT = r"C:\Storage\Projects\Internship\workflow"
-RVT = os.path.join(ROOT, "revit", "Maitri.rvt")
-OUT = os.environ.get("MAITRI_READBACK_OUT", os.path.join(ROOT, "revit", "checks", "maitri_readback.json"))
+g = globals()   # ProjectBuilder's entry script sets RVT and OUT before exec; the env vars still work
+RVT = g.get("RVT", os.environ.get("MAITRI_READBACK_RVT", os.path.join(ROOT, "revit", "Maitri.rvt")))
+OUT = g.get("OUT", os.environ.get("MAITRI_READBACK_OUT", os.path.join(ROOT, "revit", "checks", "maitri_readback.json")))
 
 
 def model_doc():
@@ -33,7 +34,7 @@ def model_doc():
     for d in app.Documents:
         if not d.IsFamilyDocument:
             return d, False
-    src = os.environ.get("MAITRI_READBACK_RVT", RVT)
+    src = RVT
     tmp = os.path.join(tempfile.gettempdir(), "maitri_readback_copy.rvt")
     shutil.copyfile(src, tmp)   # read a copy so the real file is never locked or upgraded
     return app.OpenDocumentFile(tmp), True
@@ -84,6 +85,7 @@ try:
     res = read(doc)
     if opened:
         doc.Close(False)
+    res["done"] = True
 except Exception:
     res = {"error": traceback.format_exc()}
 open(OUT, "w").write(json.dumps(res, indent=1, default=str))

@@ -9,6 +9,7 @@ or edit the defaults below:
   RTE    a project template (.rte) to start the new model from
   RVT    where to save the new model
   RESULT where to write the step log (JSON); it ends with "done": true
+  CHECKS folder for the PNG exports (default revit/checks)
   CLAD   cladding on the outside face of the masonry walls: {"name", "thickness" (mm)}, or None
          for no cladding. Which face is outside comes from "outside" in model.json.
 Creates a new project: levels, materials, wall/roof/floor types (clad wall types get an exterior
@@ -31,7 +32,7 @@ RTE = g.get("RTE", r"C:\ProgramData\Autodesk\RVT 2027\Templates\English\DefaultM
 RVT = g.get("RVT", os.path.join(ROOT, "revit", "Maitri.rvt"))
 RESULT = g.get("RESULT", os.path.join(ROOT, "revit", "checks", "maitri_build.json"))
 CLAD = g.get("CLAD", {"name": "stone cladding", "thickness": 20.0})
-CHECKS = os.path.join(ROOT, "revit", "checks")
+CHECKS = g.get("CHECKS", os.path.join(ROOT, "revit", "checks"))   # where the PNG exports go
 FT = 304.8
 COLORS = {"wall": (236, 230, 218), "glass": (150, 195, 225), "stone": (160, 150, 130),
           "roof": (88, 92, 98), "slab": (200, 200, 200), "clad": (176, 160, 135)}
