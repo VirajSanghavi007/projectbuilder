@@ -33,7 +33,7 @@ map, pytest + pytest-xdist.
 
 ## Review Focus
 
-1. **Drawing with only roofs, or only walls.** Step 1 reports `has = {"roofs": bool, "walls": bool}`. Step 2 builds only what exists. Step 3 offers only the component kinds whose hosts exist. Pinned in Tasks 5, 8 and 9.
+1. **Drawing with only roofs, or only walls.** Step 1 reports `has = {"roofs": bool, "walls": bool}`. Step 2 builds only what exists. Step 3 imports only components whose hosts exist and rejects the rest with a reason. Pinned in Tasks 5 and 9.
 2. **No API credentials or no network.** `/api/health` reports it, and a step goes to `failed` with a readable message instead of a crash. Pinned in Tasks 3 and 12.
 3. **pyRevit run that silently does nothing** (no result JSON, or no `"done": true`). This raises `RevitRunError`, the step fails, and the log path is shown. Pinned in Task 7.
 4. **Fix agent writing an existing test or a file outside the editable folders.** The tool returns an error and nothing is written. Pinned in Task 4.
@@ -312,75 +312,72 @@ The seed lessons come from `HANDOFF.md` and `dynamo/README.md`, one rule each, s
 - [ ] **Step 5:** Add integration test `test_build_and_readback_maitri_in_revit` (`revit_available`, run in the background, about 5 minutes). It gets 137 walls, 4 roofs and 0 readback problems.
 - [ ] **Step 6:** Commit.
 
-### Task 8: Surfaces, component catalog and placers
+### Task 8: DROPPED (placement is done by Viraj's partner)
 
-**Files:** Create `projectbuilder/bipv/__init__.py`, `surfaces.py`, `catalog.py`, `placers.py`, and `catalog/components.json` (at the repo root, so the partner can edit it). Test: `tests/projectbuilder/test_surfaces.py`, `test_catalog.py` and `test_placers.py`.
+Viraj, 2026-12-08: his partner places the BIPV panels in the 2D preprocessing step, before the 3D model. So
+ProjectBuilder has no placers, no `grid`, and no component catalog. Only `surfaces_from_model` survives; it moved
+to Task 9, because the importer and the sun step (Task 10) need it.
+
+### Task 9: Step 3, BIPV import onto the model, into Revit and the viewer
+
+**Files:** Create `projectbuilder/bipv/__init__.py`, `projectbuilder/bipv/surfaces.py`, `projectbuilder/bipv/importer.py`,
+`dynamo/components_core.py` (plain Python), `dynamo/components_revit.py` (pyRevit), `projectbuilder/steps/bipv.py` and
+`projectbuilder/prompts/bipv.md`. The import format is documented in `docs/formats/bipv-components.md`. Test:
+`tests/projectbuilder/test_surfaces.py`, `test_importer.py`, `test_components_core.py` and `test_step_bipv.py`.
 
 **Interfaces:**
-- `@dataclass Surface` with fields `id`, `kind` (`"roof" | "wall" | "slab"`), `host_id`, `origin: (x, y, z)`, `u` and `v` (unit 3-vectors: `u` runs along the eave or the wall, `v` up the slope or the wall, or along the slab), `outline_uv: list[(u, v)]`, `openings_uv: list[list[(u, v)]]`, `tilt_deg`, `azimuth_deg` (outward normal, 0 = N, clockwise), and `meta: dict` (wall base and top, slab level).
-- `surfaces_from_model(model: dict) -> list[Surface]`:
-  - roofs use the roof plane
-  - walls are outside walls only, with the outward side from `"outside"` and openings from glass pieces lying on the wall line within the wall thickness
-  - slabs are those not covered by a roof (open terraces)
-- `KINDS = ("roof_tile", "spandrel", "facade", "railing", "floor", "fins_louvers")`. `HOSTS` maps `roof_tile` to roof, `spandrel` and `facade` and `fins_louvers` to wall, and `railing` and `floor` to slab.
-- `@dataclass ComponentType` with fields `kind`, `size_mm (w, h)`, `watt`, `thickness_mm`, `margin_mm`, `gap_mm`, `overlap_mm`, `height_mm` (railing), `placeholder: bool`, `price_key`, `notes`.
-- `load_catalog(path) -> dict[str, ComponentType]` raises `ValueError` on an unknown kind or a missing field.
-- Shipped `components.json`:
-  - `roof_tile`: 1200x420, 100 W, 9 thick, margin 300, overlap 10, not a placeholder (from the drawing note)
-  - placeholders: `spandrel` 1200x600 120 W; `facade` 1200x600 120 W; `railing` 1000x1000 90 W at height 1000; `floor` 600x600 40 W; `fins_louvers` 300x2400 60 W (fins; louvers use the size turned on its side)
-- `Panel` is a plain dict: `{"id", "kind", "surface", "corners": [[x, y, z] x4], "thickness", "watt", "placeholder"}`, in model mm.
-- `grid(region_uv: Polygon, w, h, margin, gap, overlap=0.0) -> list[tuple[u0, v0, u1, v1]]`: whole cells inside `region.buffer(-margin)`, rows stepping `h - overlap`.
-- Placers, each `(surface, ct, model) -> list[Panel]`:
-  - `place_roof_tiles` wraps `fit_tiles.fit` on the plan outline, then lifts the panels to the roof plane, so the count equals `fit_all` for the same settings
-  - `place_spandrel` uses the band from the lintel (`levels["Lintel"]` minus the wall base) up to the wall top
-  - `place_facade` uses the whole wall minus openings
-  - `place_railing` follows slab edges that no wall runs along (more than 300 mm from any wall line): vertical panels of `height_mm`
-  - `place_floor` covers the slab outline
-  - `place_fins_louvers` works per opening: with azimuth in [45, 135] or [225, 315], vertical fins on both sides of the opening; in [135, 225], horizontal louvers stacked above the opening up to the wall top; north-facing walls get none, and the gate notes it
-- `place_all(model, catalog, kinds: list[str]) -> tuple[list[Panel], list[str]]` returns the panels and notes, skipping kinds whose host has no surfaces (with a note).
+- `@dataclass Surface` with fields `id` (`roof:R1`, `wall:12`, `floor:F-R1`), `kind` (`"roof" | "wall" | "slab"`),
+  `host_id`, `origin: (x, y, z)`, `u` and `v` (unit 3-vectors: `u` along the eave or the wall, `v` up the slope or the
+  wall, or across the slab), `outline_uv`, `openings_uv`, `tilt_deg`, `azimuth_deg` (outward normal, 0 = N,
+  clockwise, using `north_deg`), `area_m2` and `meta: dict` (wall base and top, slab level).
+- `surfaces_from_model(model: dict, north_deg=0.0) -> list[Surface]`:
+  - roofs use the roof's top plane
+  - walls are outside walls only (`kind == "wall"` with an `outside` side), with the outward side from `"outside"`
+    and openings from glass pieces lying on the wall line within the wall thickness
+  - slabs are every floor (open terraces and floors under roofs alike; the importer decides what is hosted)
+- `KINDS = ("roof_tiles", "spandrel", "facade", "railing", "floor", "fins", "louvers")` (the same names as step 1's
+  `components` param). `HOST_KIND` maps `roof_tiles` to roof, `spandrel`, `facade`, `fins` and `louvers` to wall,
+  `railing` and `floor` to slab.
+- `importer.FORMAT = "projectbuilder-bipv/1"`. `importer.load(path, model, kinds=None, north_deg=0.0) -> ImportResult`
+  with `panels: list[Panel]`, `rejected: list[{"id", "type", "reason"}]` and `notes: list[str]`. This is the **only**
+  code that knows the file layout (Ruling, so the partner's real format replaces one module).
+- `Panel` is a plain dict: `{"id", "kind", "host", "surface", "corners": [[x, y, z] x4], "thickness", "watt",
+  "area_m2", "tilt_deg", "azimuth_deg", "name", "price_key", "placeholder", "orientation"}`, in model mm. Corners
+  run counter-clockwise seen from the panel's active side, so the right-hand normal is the face that collects sun.
+- `components_core.panel_profile(panel) -> tuple[list[(x, y, z)], (nx, ny, nz), float]` returns the base loop, the
+  unit normal and the thickness, in feet (`/304.8`).
+- `components_revit.py` uses the globals `RVT_IN`, `RVT_OUT`, `PANELS` (JSON path) and `RESULT`. It:
+  - opens a temp copy of `RVT_IN`
+  - deletes the elements whose Comments start with `BIPV-AUTO`
+  - makes one DirectShape (Generic Models) per panel with `GeometryCreationUtilities.CreateExtrusionGeometry` (inputs
+    as .NET `List`), with Comments `BIPV-AUTO <kind> <watt>W <surface>`
+  - uses the same failures preprocessor pattern as `maitri_revit.py`
+  - saves to `RVT_OUT` and writes `RESULT` with counts and `"done": true`
+- BIPV step tools:
+  - `list_surfaces {}` (count, area, tilt and azimuth per kind)
+  - `list_inputs {}` (the `.json` files in `input/`)
+  - `import_components {file}` (a file in `input/`; writes `panels.json` and `import.json` with rejected and notes)
+  - `set_components {kinds}` (checked against `KINDS`; a kind whose host kind is not in the model is rejected)
+  - `apply_revit {}` (step 2's `model.rvt` goes in, and `bipv.rvt` comes out)
+  - `export_3d {}` (the glb with panels)
+- `check`: at least one panel; every rejected component is a problem until the reviewer accepts the gate; with
+  Revit available, `bipv.rvt` exists and the Revit count equals the panel count (without Revit, a note says so).
+- `gate`: a table per kind and surface (count, area, kWp, placeholder flag), the rejected table, plus the glb.
+- The `bipv.md` brief says: the partner placed the components, the step only imports them; never move, add or
+  invent a panel; if no components file is in `input/`, ask the human to add one; use the kinds in the prompt
+  (default: every kind in the file); report every rejected component with its reason.
 
 - [ ] **Step 1: Failing tests.**
   - `test_roof_surface_tilt_and_azimuth_from_model`
   - `test_wall_surface_outward_normal_matches_outside_side`
   - `test_glass_on_wall_becomes_opening`
-  - `test_catalog_rejects_unknown_kind`
-  - `test_shipped_catalog_marks_non_roof_as_placeholder`
-  - `test_grid_keeps_only_whole_cells_inside_margin`
-  - `test_roof_tiles_count_matches_fit_all_for_R1` (120 on the Maitri R1 data)
-  - `test_facade_skips_openings`
-  - `test_fins_vertical_on_east_louvers_on_south_none_on_north`
-  - `test_railing_only_on_edges_without_walls`
-  - `test_place_all_walls_only_model_skips_roof_tiles_with_note`
-  - `test_panel_corners_lie_on_surface_plane` (within 0.5 mm)
-- [ ] **Step 2:** Run. Expected: FAIL.
-- [ ] **Step 3:** Implement.
-- [ ] **Step 4:** Run. Expected: PASS.
-- [ ] **Step 5:** Commit.
-
-### Task 9: Step 3, BIPV application in Revit and the viewer
-
-**Files:** Create `dynamo/components_core.py` (plain Python), `dynamo/components_revit.py` (pyRevit), `projectbuilder/steps/bipv.py` and `projectbuilder/prompts/bipv.md`. Test: `tests/projectbuilder/test_components_core.py` and `test_step_bipv.py`.
-
-**Interfaces:**
-- `components_core.panel_profile(panel) -> tuple[list[(x, y, z)], (nx, ny, nz), float]` returns the base loop, the outward unit normal and the thickness, in feet (`/304.8`).
-- `components_revit.py` uses the globals `RVT_IN`, `RVT_OUT`, `PANELS` (JSON path) and `RESULT`. It:
-  - opens a temp copy of `RVT_IN`
-  - deletes the elements whose Comments start with `BIPV-AUTO`
-  - makes one DirectShape (Generic Models) per panel with `GeometryCreationUtilities.CreateExtrusionGeometry` (inputs as .NET `List`), with Comments `BIPV-AUTO <kind> <watt>W <surface>`
-  - uses the same failures preprocessor pattern as `maitri_revit.py`
-  - saves to `RVT_OUT` and writes `RESULT` with counts and `"done": true`
-- BIPV step tools:
-  - `list_surfaces {}` (count, area, tilt and azimuth per kind)
-  - `set_components {kinds}` (checked against `KINDS` and against the hosts present)
-  - `catalog_info {}`
-  - `place_components {}` (writes `panels.json` and the notes)
-  - `apply_revit {}` (step 2's `model.rvt` goes in, and `bipv.rvt` comes out)
-  - `export_3d {}` (the glb with panels)
-- `check`: at least one panel, `bipv.rvt` exists, and the Revit count equals the panel count.
-- `gate`: a table per kind and surface (count, kWp, placeholder flag), plus the glb.
-- The `bipv.md` brief says: use the kinds in the prompt, defaulting to `roof_tile`; never place on a host that doesn't exist; say clearly that placeholder values are not real products.
-
-- [ ] **Step 1: Failing tests.**
+  - `test_import_roof_tile_lies_on_roof_top_plane` (within 0.5 mm)
+  - `test_import_spandrel_on_outside_face_of_nearest_wall`
+  - `test_import_fins_vertical_louvers_horizontal_wrong_orientation_rejected`
+  - `test_import_unknown_host_and_far_geometry_rejected_with_reason`
+  - `test_import_drawing_frame_subtracts_origin_and_applies_shift`
+  - `test_import_kinds_filter_skips_with_note`
+  - `test_import_walls_only_model_rejects_roof_tiles`
   - `test_profile_is_planar_and_normal_unit`
   - `test_profile_in_feet`
   - `test_set_components_rejects_kind_without_host`
@@ -389,7 +386,8 @@ The seed lessons come from `HANDOFF.md` and `dynamo/README.md`, one rule each, s
 - [ ] **Step 2:** Run. Expected: FAIL.
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** Run. Expected: PASS.
-- [ ] **Step 5:** Add integration test `test_roof_tiles_into_maitri_rvt` (`revit_available`). It places the R1 roof tiles and reads back 120 DirectShapes.
+- [ ] **Step 5:** Add integration test `test_roof_tiles_into_maitri_rvt` (`revit_available`). It imports the R1 tiles
+  (from `data/clean/R1 tiles.json`, converted to the import format by the test) and reads back as many DirectShapes.
 - [ ] **Step 6:** Commit.
 
 ### Task 10: Step 4, sun path and generation
@@ -400,7 +398,7 @@ The seed lessons come from `HANDOFF.md` and `dynamo/README.md`, one rule each, s
 - `sun_path(lat, lon, tz: str, year=2026) -> dict` returns `{"days": {"Mar 21": [...], "Jun 21": [...], "Sep 21": [...], "Dec 21": [...]}, "hours": {"06": [...], ...}}`. Each point is `{"t": ISO, "az": deg from N clockwise, "el": deg}`, with only points where `el > 0`. Built with `pvlib.solarposition.get_solarposition` every 15 min for the days, and on the 21st of each month for the hour curves.
 - `pvgis_yield(lat, lon, tilt, azimuth, kwp, loss=14.0, get=httpx.get) -> dict` returns `{"kwh_year", "monthly": [12], "source": "PVGIS"}`. It calls `https://re.jrc.ec.europa.eu/api/v5_3/PVcalc` with `lat`, `lon`, `peakpower=kwp`, `loss`, `angle=tilt`, `aspect=azimuth-180` (PVGIS: 0 = south, -90 = east, 90 = west), and `outputformat=json`, reading `outputs.totals.fixed.E_y` and `outputs.monthly.fixed[].E_m`.
 - `clearsky_yield(lat, lon, tilt, azimuth, kwp, pr=0.8) -> dict` uses pvlib clear-sky (Ineichen), transposed with `get_total_irradiance` hourly over the year, times `kwp * pr`, with `"source": "clear-sky estimate"`.
-- `yields_per_surface(panels, surfaces, lat, lon, cache_path) -> list[dict]` returns rows `{surface, kind, tilt, azimuth, kwp, kwh_year, kwh_per_kwp, monthly, source}`. It caches by rounded (lat, lon, tilt, azimuth) in `cache_path` and falls back to clear sky per row on `httpx.HTTPError`.
+- `yields_per_surface(panels, surfaces, lat, lon, cache_path) -> list[dict]` returns rows `{surface, kind, tilt, azimuth, kwp, kwh_year, kwh_per_kwp, monthly, source}`, one per (surface, kind, panel tilt, panel azimuth), since fins, louvers and railing do not lie in their host's plane. It caches by rounded (lat, lon, tilt, azimuth) in `cache_path` and falls back to clear sky per row on `httpx.HTTPError`.
 - Sun step tools:
   - `set_site {lat, lon, tz}` (range-checked)
   - `compute_sun_path {}` (writes `sunpath.json`)
@@ -426,13 +424,13 @@ The seed lessons come from `HANDOFF.md` and `dynamo/README.md`, one rule each, s
 **Files:** Create `projectbuilder/costing.py`, `projectbuilder/steps/costing.py` and `projectbuilder/prompts/costing.md`. Test: `tests/projectbuilder/test_costing.py`.
 
 **Interfaces:**
-- `quantities(panels, yields, catalog) -> list[dict]` returns one row per (kind, surface): `{kind, surface, count, area_m2, kwp, kwh_year, price_key, placeholder}`.
+- `quantities(panels, yields) -> list[dict]` returns one row per (kind, surface, price key): `{kind, surface, name, count, area_m2, kwp, kwh_year, price_key, placeholder}` (no catalog: the spec comes with each imported panel).
 - `write_costing(rows, out: Path, rates: Path | None = None) -> Path` writes these sheets:
   - **Quantities**: the row fields plus `Rate` and `Amount`, where Amount is the formula `=count_cell*rate_cell`, so it fills in when a rate is typed
   - **Summary**: totals per kind, plus the totals for kWp and kWh/yr
   - **Notes**: placeholders listed, plus "Prices: to come from the costing sheets"
   
-  `rates` is a JSON file `{price_key: rate}` that fills the Rate column when given. The real format follows once Viraj sends the sheets.
+  `rates` is the rates file documented in `docs/formats/rates.md`: `{placeholder, currency, note, rates: {price_key: {rate, unit}}}`, unit `each | m2 | kWp`, with `<type>:*` as a per-type fallback. The shipped `rates/rates.json` is a clearly marked placeholder (`"placeholder": true`, every rate `null`), so no invented price ever reaches the sheet; Viraj's sheets replace it later. `load_rates(path) -> dict` validates the file and raises `ValueError` with the reason.
 - Costing step tools: `build_costing {}`, and `set_rates_file {path}` (a path inside the project folder only).
 - `check`: `costing.xlsx` exists, and the row count is greater than 0.
 
@@ -441,6 +439,9 @@ The seed lessons come from `HANDOFF.md` and `dynamo/README.md`, one rule each, s
   - `test_amount_is_formula_and_rate_blank_without_rates`
   - `test_rates_file_fills_rate`
   - `test_placeholders_listed_in_notes`
+  - `test_shipped_rates_file_is_placeholder_without_prices`
+  - `test_rate_unit_m2_multiplies_area`
+  - `test_load_rates_rejects_bad_unit`
 - [ ] **Step 2:** Run. Expected: FAIL.
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** Run. Expected: PASS.
@@ -566,14 +567,14 @@ Updates arrive live from the events stream, and state is re-fetched on every eve
 
 **Files:** Create `projectbuilder/README.md`. Test: `tests/projectbuilder/test_e2e.py`.
 
-- [ ] **Step 1:** Add `test_e2e_fake_llm_runs_all_steps_on_sample_roof` (`accoreconsole_available`). A scripted `FakeClient` drives the real step tools for `data/Sample roof.dwg` (a roofs-only drawing) through all five gates, skipping Revit when it isn't available. It asserts that `costing.xlsx` exists and that the roof tile count equals `fit_all`.
-- [ ] **Step 2:** Add live run `test_e2e_live_maitri` (gated by `anthropic_available`, `revit_available` and `PB_LIVE`). It runs the real agent on the Maitri DWG with the prompt "Maitri house, Ahmedabad, roof tiles only" and auto-answers questions from a fixture. It approves each gate when the checks pass, and expects 4 roofs, 137 walls and R1 with 120 tiles.
+- [ ] **Step 1:** Add `test_e2e_fake_llm_runs_all_steps_on_sample_roof` (`accoreconsole_available`). A scripted `FakeClient` drives the real step tools for `data/Sample roof.dwg` (a roofs-only drawing) through all five gates, skipping Revit when it isn't available. The roof tiles come from an import file the test writes from `fit_tiles.fit` on the cleaned roofs (standing in for the partner). It asserts that `costing.xlsx` exists and that the imported tile count equals the file's.
+- [ ] **Step 2:** Add live run `test_e2e_live_maitri` (gated by `anthropic_available`, `revit_available` and `PB_LIVE`). It runs the real agent on the Maitri DWG with the prompt "Maitri house, Ahmedabad, roof tiles only" and auto-answers questions from a fixture. It approves each gate when the checks pass, and expects 4 roofs, 137 walls and, from an R1 import file, 120 tiles.
 - [ ] **Step 3:** Run `python -m pytest -n 20 -q`. Expected: all pass (live tests skipped unless `PB_LIVE=1`).
-- [ ] **Step 4:** Run the mutation check with `~/.claude/scripts/mutate.py` on `lessons.py`, `code_edit.py`, `agent.py`, `runner.py`, `placers.py`, `sun.py` and `costing.py`. Add a test for every survivor, or note why it is equivalent.
+- [ ] **Step 4:** Run the mutation check with `~/.claude/scripts/mutate.py` on `lessons.py`, `code_edit.py`, `agent.py`, `runner.py`, `importer.py`, `surfaces.py`, `sun.py` and `costing.py`. Add a test for every survivor, or note why it is equivalent.
 - [ ] **Step 5:** Write the README covering:
   - start (`ant auth login` or set `ANTHROPIC_API_KEY`, then `python -m projectbuilder`)
   - what each step does
   - how fixes, lessons and failed attempts work
-  - where the catalog is for the partner
-  - where rates go later
+  - the BIPV import format for the partner (`docs/formats/bipv-components.md`) and where the file goes
+  - where rates go later (`docs/formats/rates.md`)
 - [ ] **Step 6:** Commit.

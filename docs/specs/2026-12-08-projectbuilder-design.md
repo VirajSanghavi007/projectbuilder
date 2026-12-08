@@ -17,7 +17,7 @@ Pipeline (each numbered step is a review gate):
 DWG + prompt
  1. Read + clean drawing     (2D: roofs, walls, levels, notes)
  2. 3D model                 (Revit main; Blender .glb/.obj and SketchUp .dae exports)
- 3. BIPV application         (components placed on the 3D model)
+ 3. BIPV application         (partner's placed components imported onto the 3D model)
  4. Sun path + generation    (sun path diagram, per-surface and yearly kWh)
  5. Costing sheet            (quantities now; prices from Viraj's sheets later)
 ```
@@ -150,21 +150,27 @@ duplicate; drain direction comes from the sections, not the tile default; claddi
 2. **3D model.** Revit build via pyRevit (background job), readback and compare (`verify_maitri revit`). The
    same model JSON is also exported as `.glb` (Blender, and the viewer), `.obj` and `.dae` (SketchUp). Gate shows
    the 3D view and the Revit PNG exports.
-3. **BIPV application.** A component catalog (`catalog/components.json`) lists component types: roof tiles,
-   spandrel, facade, railing, floor, fins and louvers. Each type: host surface (roof plane, wall band between
-   lintel and slab above, outside wall minus openings, terrace edge, open slab, beside windows), panel size,
-   watts, spacing / overlap, orientation rules (fins vertical east/west, louvers horizontal south, etc.). Roof
-   tiles use the existing `fit_tiles` logic; the other types get new placers. Viraj's partner fills in the
-   catalog; the code reads it and does not hard-code values. The prompt says which types to use (default: roof
-   tiles only). Components are added to Revit (DirectShape or family) and the viewer. Gate shows counts and kWp
-   per surface and type.
+3. **BIPV application (import, not placement).** Viraj's partner places the BIPV components himself in the 2D
+   preprocessing step, before the 3D model exists (decided by Viraj, 2026-12-08). Step 3 therefore **imports** the
+   partner's already-placed components onto the model; ProjectBuilder never lays out panels. Component types:
+   roof tiles, spandrel, facade, railing, floor, and fins and louvers (fins and louvers are the same blade, they
+   differ by orientation: fins vertical, louvers horizontal). The partner's file format is not known yet, so the
+   step reads a small documented JSON import format (`docs/formats/bipv-components.md`: type, host surface or
+   element, outline or position, orientation, panel spec). One module (`projectbuilder/bipv/importer.py`) is the
+   only code that knows that format, so swapping in the partner's real format later touches only that module.
+   The importer lifts each 2D component onto its host (roof plane, wall face, slab top) using the step 2 model
+   and rejects components whose host does not exist, with a reason. Panel specs (watts, size, thickness) come
+   with each component; nothing is hard-coded. The prompt (or `components` param) says which types to use.
+   Components are added to Revit (DirectShape) and the viewer. Gate shows counts and kWp per surface and type,
+   and every rejected component.
 4. **Sun path + generation.** Site latitude / longitude from the prompt (or asked). Sun path diagram (pvlib
    solar positions, shown as a dome over the 3D model with a date / time slider and shadows), and yearly
    generation per surface from PVGIS (free API) using each surface's tilt and azimuth, with a pvlib clear-sky
    fallback when offline. Gate shows the dome, a monthly kWh chart, and a per-surface table.
 5. **Costing sheet.** `costing.xlsx` with quantities per component type and surface (count, area, kWp, kWh/yr).
-   Price and total columns exist but stay empty until Viraj's costing sheets arrive; then a rates file fills
-   them.
+   Rate and amount columns exist. Rates come from a rates file (`rates/rates.json`, format documented in
+   `docs/formats/rates.md`); until Viraj's costing sheets arrive it is a clearly marked placeholder with no
+   prices, so the Rate column stays empty and the amounts fill in once real rates replace it.
 
 ### Script edits by the fix agent (Viraj, 2026-12-08)
 
@@ -203,6 +209,8 @@ More DWGs from Viraj's employer will arrive and become integration test cases as
 - Revit is the main 3D target; Blender and SketchUp are also wanted (2026-12-08).
 - Pipeline order and the six BIPV component types; costing sheets come later from Viraj; his partner maps the
   components (2026-12-08).
+- BIPV panels are placed by Viraj's partner in the 2D preprocessing step, before the 3D model. ProjectBuilder
+  imports them; it has no placers (2026-12-08). Costing rates come later from Viraj (2026-12-08).
 - Approach A, local browser app (2026-12-08).
 - Fix agents may edit scripts; a test failure reverts the edit, tells the reviewer, and saves the failure (2026-12-08).
 - Drawings may have only roofs, only walls, or both; more DWGs will come (2026-12-08).
@@ -214,10 +222,10 @@ More DWGs from Viraj's employer will arrive and become integration test cases as
 - Code in `projectbuilder/` beside `tools/`, tests in `tests/projectbuilder/`.
 - Exact tool list and JSON shapes, lesson matching (step + scope, all of them if under a size limit, else by
   keyword), viewer styling, glTF export with `trimesh`.
-- Placer algorithms for the five new component types (start simple: rectangular grids on the host surface with
-  margins, openings cut out). Hosts: spandrel = outside wall band from lintel (2825) to the slab / roof above;
-  railing = edges of open slabs that no wall runs along; fins / louvers = strips either side of (fins) or above
-  (louvers) each glass piece on an outside wall.
+- The interim BIPV import format (until the partner's real format is known) and how each type is lifted onto
+  its host: roof tiles and floor panels are plan outlines laid on the roof plane or slab top; spandrel, facade,
+  railing and fins are a plan line plus a height range (vertical); louvers are a plan outline at one height
+  (horizontal).
 
 ## Builder check answers (Claude's calls, 2026-12-08, correctable)
 
@@ -228,8 +236,8 @@ More DWGs from Viraj's employer will arrive and become integration test cases as
   surface in Comments. A real face-based family replaces it once one exists.
 - **Step 3 adds to the step 2 `.rvt`**: open a temp copy, delete `BIPV-AUTO` elements, place again, save. A fix in
   step 2 rebuilds from scratch and marks steps 3 to 5 stale.
-- **Catalog stub**: `catalog/components.json` ships with placeholder sizes and watts, each marked
-  `"placeholder": true` and shown as such in the gate and costing, until the partner's mapping replaces it.
+- **No catalog**: each imported component carries its own panel spec (name, watts, thickness, price key). A spec
+  marked `"placeholder": true` is shown as such in the gate and costing.
 - **Generation is unshaded in v1** (PVGIS per surface). The viewer shows shadows for the chosen time; a self-shading
   loss (fins, overhangs, other blocks) is a later addition and the gate says "unshaded".
 - **Lessons**: most specific scope wins (this roof / surface > this project > all projects), newer wins at the same
