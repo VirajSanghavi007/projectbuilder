@@ -10,6 +10,7 @@ the next one. A step that stops for the reviewer (a question or the gate) also r
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import queue
@@ -40,6 +41,26 @@ INPUT_SUFFIXES = (".json",)          # the partner's BIPV components file (docs/
 LESSON_FIELDS = {"rule", "step", "scope", "project", "surface", "setting", "retired"}
 STOP_TEXT = {"waiting_human": "a question is waiting for you", "at_gate": "ready for your review"}
 KEEPALIVE_S = 15
+
+
+VERSIONED = ("app.js", "style.css")       # named in index.html
+IMPORTED = ("viewer.js", "sunmath.js")    # imported by app.js; versioned through the import map
+
+
+def static_version(name: str) -> str:
+    """12 hex digits of the file's sha256: the URL changes whenever the file does."""
+    return hashlib.sha256((STATIC / name).read_bytes()).hexdigest()[:12]
+
+
+def versioned_page(html: str) -> str:
+    """index.html with every local file named by a content-versioned URL, so a browser that cached an older
+    script (before no-cache was sent) can never run it next to newer ones. Missing files are left as named."""
+    for name in [n for n in VERSIONED if (STATIC / n).is_file()]:
+        html = html.replace(f'"/static/{name}"', f'"/static/{name}?v={static_version(name)}"')
+    marker = '"imports": {'
+    extra = "".join(f'\n      "/static/{n}": "/static/{n}?v={static_version(n)}",' for n in IMPORTED
+                    if (STATIC / n).is_file())
+    return html.replace(marker, marker + extra, 1)
 
 
 def notify(title: str, text: str) -> None:
@@ -185,7 +206,7 @@ def create_app(root: Path, client_factory, revit_factory, pipeline_factory=Pipel
     def index():
         page = STATIC / "index.html"
         if page.is_file():
-            return FileResponse(page)
+            return HTMLResponse(versioned_page(page.read_text(encoding="utf-8")))
         return HTMLResponse("<!doctype html><title>ProjectBuilder</title><p>The UI is not built yet.</p>")
 
     if STATIC.is_dir():

@@ -297,3 +297,21 @@ def test_static_files_are_revalidated_every_load(tmp_path):
         r = c.get(f"/static/{name}")
         assert r.status_code == 200 and r.headers["cache-control"] == "no-cache", name
     assert c.get("/").headers["cache-control"] == "no-cache"
+
+
+def test_page_loads_every_local_script_by_a_content_versioned_url(tmp_path):
+    """A browser that cached viewer.js before no-cache existed kept running it (seen in the browser pane): the page
+    must name each local file by a URL that changes with its content, scripts imported by app.js included."""
+    import hashlib
+    import re
+    app = server.create_app(tmp_path, client_factory=lambda: None, revit_factory=lambda: None)
+    c = TestClient(app)
+    page = c.get("/").text
+    for name in ("app.js", "viewer.js", "sunmath.js", "style.css"):
+        v = hashlib.sha256((server.STATIC / name).read_bytes()).hexdigest()[:12]
+        assert f"/static/{name}?v={v}" in page, name
+        assert c.get(f"/static/{name}?v={v}").status_code == 200
+    imports = json.loads(re.search(r'<script type="importmap">(.*?)</script>', page, re.S).group(1))["imports"]
+    assert imports["/static/viewer.js"].startswith("/static/viewer.js?v=")
+    assert imports["/static/sunmath.js"].startswith("/static/sunmath.js?v=")
+    assert imports["three"].startswith("https://unpkg.com/three@")
