@@ -1,0 +1,18 @@
+[
+ {"seed_id": "geom", "step": "*", "rule": "Never invent geometry. Coordinates, areas, levels, pitches and tile layouts come only from tools that read the drawing; if a value is missing, ask the human."},
+ {"seed_id": "thin-roof", "step": "model", "rule": "A pitched roof is a thin roof whose whole plane sits at the pitch (for example 150 mm at 8 degrees), never a thick flat slab with sloped edges."},
+ {"seed_id": "pyrevit-abs", "step": "model", "rule": "pyRevit run needs the script as an absolute path; with a relative path the run 'succeeds' in about 70 s and does nothing. Always check the result log ends with done: true."},
+ {"seed_id": "seed-copy", "step": "model", "rule": "Never use the project's own .rvt as the pyRevit seed model; copy a scratch .rvt to a temp file and use that."},
+ {"seed_id": "types", "step": "model", "rule": "When making wall, roof or floor types, duplicate only a basic one-layer type, edit its own compound structure, reuse a type whose name already exists, and delete a duplicate Revit rejects (a failed duplicate keeps its name and breaks every later one)."},
+ {"seed_id": "link-pin", "step": "model", "rule": "Revit pins a new DWG link; unpin it before moving it, then pin it again."},
+ {"seed_id": "regen", "step": "model", "rule": "Call doc.Regenerate() before reading Wall.Orientation of a wall made in the same transaction, and give every transaction a failures preprocessor so warnings never open modal dialogs."},
+ {"seed_id": "stone-dup", "step": "drawing", "rule": "Stone outlines drawn on top of wall hatches are the same wall drawn twice; drop stone that is 90 percent or more under a wall."},
+ {"seed_id": "drain", "step": "drawing", "rule": "The direction each roof drains comes from the sections or roof notes, not the tile-fitting default (south). If the drawing does not show it, ask the human for each roof."},
+ {"seed_id": "clad", "step": "drawing", "rule": "Cladding is usually not drawn in the DWG. If the drawing has walls, ask the human whether outside walls are clad and how thick (Maitri used 20 mm stone)."},
+ {"seed_id": "wall-tops", "step": "drawing", "rule": "Walls outside any roof stop at the wall-top level; walls under a pitched roof stop at the roof underside."},
+ {"seed_id": "no-pitch", "step": "drawing", "rule": "A roof with no pitch note (like Maitri R4) is skipped and reported to the reviewer, not given a guessed pitch."},
+ {"seed_id": "levels", "step": "drawing", "rule": "Read levels from the drawing's labels (TOC, B.O. SLAB, Roof angle, SLAB LVL). Use the default levels only when no label exists and say so in the summary."},
+ {"seed_id": "basement", "step": "drawing", "rule": "A basement or level that has no plan in the drawing is out of scope; report it, do not model it from sections alone."},
+ {"seed_id": "png-crop", "step": "model", "rule": "Exported plan PNGs fit the whole DWG sheet, so the building looks tiny; crop the view to the building before exporting check images."},
+ {"seed_id": "placeholder", "step": "bipv", "rule": "Catalog entries marked placeholder are made-up sizes and watts; always say so in the summary and the costing."}
+]

@@ -283,3 +283,24 @@ def update_sheet(path: Path, project: str, used: dict[str, dict], when: str | No
             ws.cell(r, 10).value = when
     wb.save(path)
     return added
+
+
+def add_correction(path: Path, project: str, roof: str, setting: str, value, applies_to: str,
+                   reason: str, reviewer: str = "ProjectBuilder", when: str | None = None) -> None:
+    """Append one filled-in reviewer row (used by ProjectBuilder when a saved lesson is a setting)."""
+    from openpyxl import load_workbook
+    if setting not in SETTINGS:
+        raise ValueError(f"unknown setting {setting!r}")
+    if applies_to not in RANK:
+        raise ValueError(f"'Applies to' must be one of {', '.join(SCOPES)}")
+    parse_value(setting, value)
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        wb = load_workbook(path)
+        refresh_lists(wb)
+    else:
+        wb = _new_workbook()
+    when = when or dt.datetime.now().strftime("%Y-%m-%d")
+    wb[SHEET].append([project, roof, setting, None, _fmt(value), applies_to, reason, reviewer, when])
+    wb.save(path)
