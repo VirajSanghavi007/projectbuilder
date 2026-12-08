@@ -230,11 +230,16 @@ def edge_faces(pts, north_deg=0.0) -> list[tuple[str, float]]:
     return out
 
 
-def place_roofs(roofs: list[dict], slope_down=SLOPE_DOWN, eave=EAVE_MM, north_deg=0.0) -> list[dict]:
+def place_roofs(roofs: list[dict], slope_down=SLOPE_DOWN, eave=EAVE_MM, north_deg=0.0, offset=None,
+                thickness=ROOF_THICK_MM) -> list[dict]:
     """Move roofs into ground plan coordinates (CCW outline) and pick the eave: the longest edge
-    whose outward side faces the drain direction."""
-    dx = SAMPLE_TO_ROOFPLAN[0] + ROOFPLAN_TO_GROUND[0]
-    dy = SAMPLE_TO_ROOFPLAN[1] + ROOFPLAN_TO_GROUND[1]
+    whose outward side faces the drain direction. offset None = the Maitri roof-plan-to-ground shift;
+    (0, 0) when the roofs are already drawn over the ground plan."""
+    if offset is None:
+        dx = SAMPLE_TO_ROOFPLAN[0] + ROOFPLAN_TO_GROUND[0]
+        dy = SAMPLE_TO_ROOFPLAN[1] + ROOFPLAN_TO_GROUND[1]
+    else:
+        dx, dy = offset
     out = []
     for r in roofs:
         if r["id"] not in slope_down or not r.get("pitch_deg"):
@@ -251,7 +256,7 @@ def place_roofs(roofs: list[dict], slope_down=SLOPE_DOWN, eave=EAVE_MM, north_de
             raise ValueError(f"{r['id']}: no edge faces {want}")
         best = max(idx, key=lambda i: faces[i][1])
         out.append({"id": r["id"], "outline": pts, "pitch_deg": r["pitch_deg"],
-                    "eave_edge": best, "eave_mm": eave, "thickness": ROOF_THICK_MM})
+                    "eave_edge": best, "eave_mm": eave, "thickness": thickness})
     return out
 
 
@@ -285,31 +290,60 @@ def slab_level(poly: Polygon, labels: list[tuple], default: float) -> float:
 
 # ---------- assembly ----------
 
-def read_layers(dxf_path: Path, box_=GROUND_BOX) -> dict[str, list[Polygon]]:
-    """Polygons per layer inside the ground plan box, with the LW/RW blocks exploded."""
+DEFAULT_LAYER_MAP = {"wall": [WALL_LAYER], "glass": [GLASS_LAYER], "stone": [STONE_LAYER], "wall_from": "hatch"}
+DEFAULT_BLOCKS = ("LW", "RW")
+
+
+def _walk(ents, blocks, depth=0):
+    """Entities, exploding INSERTs of the named blocks (blocks="*": every block) and anything nested in them."""
+    for e in ents:
+        if e.dxftype() == "INSERT":
+            if blocks == "*" or e.dxf.name in blocks or depth > 0:
+                try:
+                    yield from _walk(e.virtual_entities(), blocks, depth + 1)
+                except Exception:
+                    continue
+        else:
+            yield e
+
+
+def _in_box(pts, box_) -> bool:
+    if box_ is None:
+        return True
+    x0, y0, x1, y1 = box_
+    xs = [q[0] for q in pts]; ys = [q[1] for q in pts]
+    return min(xs) > x0 and max(xs) < x1 and min(ys) > y0 and max(ys) < y1
+
+
+def read_layers(dxf_path: Path, box_=GROUND_BOX, layer_map: dict | None = None,
+                blocks=DEFAULT_BLOCKS) -> dict[str, list[Polygon]]:
+    """Polygons per kind inside the ground plan box (box_=None: the whole drawing), keyed by WALL_LAYER,
+    GLASS_LAYER and STONE_LAYER whatever the drawing's own layer names are (layer_map). Walls come from
+    hatches ("wall_from": "hatch"), closed polylines ("polyline") or both."""
     import ezdxf
     from ezdxf import path as ezpath
+    lm = {**DEFAULT_LAYER_MAP, **(layer_map or {})}
+    kind_of = {}
+    for kind, key in (("wall", WALL_LAYER), ("glass", GLASS_LAYER), ("stone", STONE_LAYER)):
+        for lay in lm.get(kind) or []:
+            kind_of[lay] = key
+    wall_from = lm.get("wall_from", "hatch")
     doc = ezdxf.readfile(str(dxf_path))
-    x0, y0, x1, y1 = box_
-    want = (WALL_LAYER, GLASS_LAYER, STONE_LAYER)
-
-    def walk(ents, depth=0):
-        for e in ents:
-            if e.dxftype() == "INSERT":
-                if e.dxf.name in ("LW", "RW") or depth > 0:
-                    yield from walk(e.virtual_entities(), depth + 1)
-            else:
-                yield e
-
-    out: dict[str, list[Polygon]] = {k: [] for k in want}
-    for e in walk(doc.modelspace()):
-        lay = e.dxf.layer
-        if lay not in want:
+    out: dict[str, list[Polygon]] = {k: [] for k in (WALL_LAYER, GLASS_LAYER, STONE_LAYER)}
+    for e in _walk(doc.modelspace(), blocks):
+        key = kind_of.get(e.dxf.layer)
+        if key is None:
             continue
+        t = e.dxftype()
         try:
-            if e.dxftype() == "HATCH" and lay == WALL_LAYER:
-                paths = list(ezpath.from_hatch(e))
-            elif e.dxftype() == "LWPOLYLINE" and lay != WALL_LAYER:
+            if key == WALL_LAYER:
+                if t == "HATCH" and wall_from in ("hatch", "both"):
+                    paths = list(ezpath.from_hatch(e))
+                elif t == "LWPOLYLINE" and wall_from in ("polyline", "both") and e.closed:
+                    paths = [ezpath.make_path(e)]
+                else:
+                    continue
+            elif t == "LWPOLYLINE":
                 paths = [ezpath.make_path(e)]
             else:
                 continue
@@ -317,44 +351,46 @@ def read_layers(dxf_path: Path, box_=GROUND_BOX) -> dict[str, list[Polygon]]:
             continue
         for pth in paths:
             pts = [(v.x, v.y) for v in pth.flattening(20)]
-            if len(pts) < 3:
+            if len(pts) < 3 or not _in_box(pts, box_):
                 continue
-            xs = [q[0] for q in pts]; ys = [q[1] for q in pts]
-            if min(xs) > x0 and max(xs) < x1 and min(ys) > y0 and max(ys) < y1:
-                p = _poly(pts)
-                if p is not None:
-                    out[lay].append(p)
+            p = _poly(pts)
+            if p is not None:
+                out[key].append(p)
     return out
 
 
-def read_slab_labels(dxf_path: Path, box_=GROUND_BOX) -> list[tuple[float, float, int]]:
+def read_slab_labels(dxf_path: Path, box_=GROUND_BOX, blocks=DEFAULT_BLOCKS) -> list[tuple[float, float, int]]:
     """(x, y, level mm) of every "SLAB LVL" text on the ground plan, drawing coordinates, no repeats."""
     import ezdxf
     doc = ezdxf.readfile(str(dxf_path))
-    x0, y0, x1, y1 = box_
-
-    def walk(ents, depth=0):
-        for e in ents:
-            if e.dxftype() == "INSERT":
-                if e.dxf.name in ("LW", "RW") or depth > 0:
-                    yield from walk(e.virtual_entities(), depth + 1)
-            else:
-                yield e
-
     out = set()
-    for e in walk(doc.modelspace()):
+    for e in _walk(doc.modelspace(), blocks):
         if e.dxftype() not in ("TEXT", "MTEXT"):
             continue
         m = SLAB_LABEL_RE.search(e.plain_text() if e.dxftype() == "MTEXT" else e.dxf.text)
         p = e.dxf.insert
-        if m and x0 < p.x < x1 and y0 < p.y < y1:
+        if m and _in_box([(p.x, p.y), (p.x, p.y)], box_):
             out.add((round(p.x, 1), round(p.y, 1), int(m.group(1))))
     return sorted(out)
 
 
-def build_model(layers: dict[str, list[Polygon]], roofs_json: dict, origin=ORIGIN, labels=None) -> dict:
+def build_model(layers: dict[str, list[Polygon]], roofs_json: dict, origin=ORIGIN, labels=None,
+                params: dict | None = None) -> dict:
+    """params (ProjectBuilder, any project) may set: levels {EGL, Slab top, Lintel, Roof eave}, eave,
+    roof_thick, wall_top, slope_down {roof id: compass}, roof_offset [dx, dy], origin [x, y].
+    Without params every value is the Maitri one, so the output is unchanged."""
     labels = labels or []
-    roofs = place_roofs(roofs_json["roofs"], north_deg=roofs_json.get("north_deg_from_drawing_up", 0.0))
+    p = params or {}
+    levels = {**LEVELS, **(p.get("levels") or {})}
+    eave = p.get("eave", levels["Roof eave"])
+    levels["Roof eave"] = eave
+    wall_top = p.get("wall_top", WALL_TOP_MM)
+    glass_top = levels["Lintel"]
+    if p.get("origin") is not None:
+        origin = tuple(p["origin"])
+    roofs = place_roofs(roofs_json["roofs"], slope_down=p.get("slope_down", SLOPE_DOWN), eave=eave,
+                        north_deg=roofs_json.get("north_deg_from_drawing_up", 0.0),
+                        offset=p.get("roof_offset"), thickness=p.get("roof_thick", ROOF_THICK_MM))
     roof_polys = [Polygon(r["outline"]) for r in roofs]
     solid = wall_pieces(layers.get(WALL_LAYER, []), "wall")
     stone = drop_covered(wall_pieces(layers.get(STONE_LAYER, []), "stone"), [w["poly"] for w in solid])
@@ -367,11 +403,11 @@ def build_model(layers: dict[str, list[Polygon]], roofs_json: dict, origin=ORIGI
         mid = w["poly"].centroid
         under = next((r["id"] for r, rp in zip(roofs, roof_polys) if rp.buffer(300).contains(mid)), None)
         if w["kind"] == "glass":
-            base, top = GLASS_BASE_MM, GLASS_TOP_MM
+            base, top = GLASS_BASE_MM, glass_top
         elif w["kind"] == "stone":
             base, top = 0.0, STONE_TOP_MM
         else:
-            base, top = 0.0, WALL_TOP_MM
+            base, top = 0.0, wall_top
             if under:
                 r = roofs[[q["id"] for q in roofs].index(under)]
                 top = min(roof_underside(r, w["start"]), roof_underside(r, w["end"]))
@@ -381,11 +417,17 @@ def build_model(layers: dict[str, list[Polygon]], roofs_json: dict, origin=ORIGI
                       "base": base, "top": top, "attach_roof": under if w["kind"] == "wall" else None,
                       "outside": outside_side(w["start"], w["end"], w["thickness"], fp)})
     floors, slab_polys = [], []
-    for r, rp in zip(roofs, roof_polys):
-        inner = rp.buffer(-FLOOR_INSET_MM, join_style=2)
+    if roofs and pieces:      # slabs under each roof (roof outline minus the overhang)
+        sources = [("F-" + r["id"], rp.buffer(-FLOOR_INSET_MM, join_style=2)) for r, rp in zip(roofs, roof_polys)]
+    elif pieces:              # walls only: one slab per building footprint
+        parts = [fp] if fp.geom_type == "Polygon" else list(getattr(fp, "geoms", []))
+        sources = [(f"F-{i + 1}", q) for i, q in enumerate(parts)]
+    else:                     # roofs only: nothing to stand a slab on
+        sources = []
+    for fid, inner in sources:
         if inner.geom_type == "Polygon" and not inner.is_empty:
             ring = list(inner.exterior.coords)[:-1]
-            floors.append({"id": "F-" + r["id"], "top": slab_level(inner, labels, LEVELS["Slab top"]),
+            floors.append({"id": fid, "top": slab_level(inner, labels, levels["Slab top"]),
                            "outline": [[round(x - ox, 1), round(y - oy, 1)] for x, y in ring]})
             slab_polys.append(inner)
     used = []
@@ -396,8 +438,50 @@ def build_model(layers: dict[str, list[Polygon]], roofs_json: dict, origin=ORIGI
                      "modelled": top is not None and abs(top - v) < 0.5})
     for r in roofs:
         r["outline"] = [[round(x - ox, 1), round(y - oy, 1)] for x, y in r["outline"]]
-    return {"units": "mm", "origin_in_drawing": list(origin), "levels": LEVELS,
+    return {"units": "mm", "origin_in_drawing": list(origin), "levels": levels,
             "walls": walls, "roofs": roofs, "floors": floors, "slab_labels": used}
+
+
+def drawing_contents(layers: dict, roofs_json: dict) -> dict:
+    """What the drawing has, so later steps know which hosts exist."""
+    walls = len(layers.get(WALL_LAYER, []))
+    roofs = len(roofs_json.get("roofs", []))
+    return {"roofs": roofs, "walls": walls, "glass": len(layers.get(GLASS_LAYER, [])),
+            "stone": len(layers.get(STONE_LAYER, [])), "has": {"roofs": roofs > 0, "walls": walls > 0}}
+
+
+def roof_offset_fit(roofs_json: dict, layers: dict, candidates: list) -> list[dict]:
+    """For each candidate (dx, dy): the share of the roofs' area that lies over the building footprint
+    (walls + glass + stone). Best first. Roof plans drawn on a separate sheet need a shift."""
+    from shapely.affinity import translate
+    from shapely.ops import unary_union
+    fp = footprint([q for k in (WALL_LAYER, GLASS_LAYER, STONE_LAYER) for q in layers.get(k, [])])
+    polys = [_poly([tuple(p) for p in r["outline_mm"]]) for r in roofs_json.get("roofs", [])]
+    polys = [q for q in polys if q is not None]
+    out = []
+    for dx, dy in candidates:
+        if not polys or fp.is_empty:
+            cover = 0.0
+        else:
+            u = unary_union([translate(q, dx, dy) for q in polys])
+            cover = round(u.intersection(fp.buffer(FLOOR_INSET_MM)).area / u.area, 3)
+        out.append({"offset": [dx, dy], "cover": cover})
+    return sorted(out, key=lambda x: -x["cover"])
+
+
+def auto_origin(layers: dict, roofs_json: dict, roof_offset) -> list[float]:
+    """Lower-left corner of everything (walls and shifted roofs), rounded down to 1000 mm."""
+    xs, ys = [], []
+    for k in (WALL_LAYER, GLASS_LAYER, STONE_LAYER):
+        for q in layers.get(k, []):
+            x0, y0, _, _ = q.bounds
+            xs.append(x0); ys.append(y0)
+    dx, dy = roof_offset or (0, 0)
+    for r in roofs_json.get("roofs", []):
+        xs += [p[0] + dx for p in r["outline_mm"]]; ys += [p[1] + dy for p in r["outline_mm"]]
+    if not xs:
+        return [0.0, 0.0]
+    return [float(math.floor(min(xs) / 1000) * 1000), float(math.floor(min(ys) / 1000) * 1000)]
 
 
 def main(argv=None) -> int:
