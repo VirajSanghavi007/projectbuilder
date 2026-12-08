@@ -1,0 +1,35 @@
+{
+  "placeholder": true,
+  "currency": "INR",
+  "note": "PLACEHOLDER: no real prices yet. Replace with the rates from Viraj's costing sheets (format: docs/formats/rates.md).",
+  "rates": {
+    "roof_tiles:*": {
+      "rate": null,
+      "unit": "each"
+    },
+    "spandrel:*": {
+      "rate": null,
+      "unit": "each"
+    },
+    "facade:*": {
+      "rate": null,
+      "unit": "each"
+    },
+    "railing:*": {
+      "rate": null,
+      "unit": "each"
+    },
+    "floor:*": {
+      "rate": null,
+      "unit": "each"
+    },
+    "fins:*": {
+      "rate": null,
+      "unit": "each"
+    },
+    "louvers:*": {
+      "rate": null,
+      "unit": "each"
+    }
+  }
+}

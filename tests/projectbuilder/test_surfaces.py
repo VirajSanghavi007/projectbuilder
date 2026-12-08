@@ -111,7 +111,10 @@ def test_walls_only_and_roofs_only_models():
 
 
 def test_maitri_surfaces():
-    m = json.loads((ROOT / "data" / "clean" / "maitri_model.json").read_text())
+    src = ROOT / "data" / "clean" / "maitri_model.json"
+    if not src.exists():
+        pytest.skip("data/clean/maitri_model.json missing (data/ is not in git)")
+    m = json.loads(src.read_text())
     ss = surfaces_from_model(m)
     assert sum(s.kind == "roof" for s in ss) == 4
     assert sum(s.kind == "wall" for s in ss) == 47           # 25 right + 22 left outside walls

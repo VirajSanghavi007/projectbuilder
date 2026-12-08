@@ -91,7 +91,10 @@ def test_export_all_writes_three_files(tmp_path):
 
 
 def test_maitri_model_exports(tmp_path):
-    m = json.loads((ROOT / "data" / "clean" / "maitri_model.json").read_text())
+    src = ROOT / "data" / "clean" / "maitri_model.json"
+    if not src.exists():
+        pytest.skip("data/clean/maitri_model.json missing (data/ is not in git)")
+    m = json.loads(src.read_text())
     sc = export3d.model_scene(m, [])
     assert sum(n.startswith(("wall_", "glass_", "stone_")) for n in sc.graph.nodes_geometry) == len(m["walls"])
     assert sum(n.startswith("roof_") for n in sc.graph.nodes_geometry) == len(m["roofs"])
