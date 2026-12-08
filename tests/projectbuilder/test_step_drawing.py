@@ -179,7 +179,8 @@ def test_gate_shows_counts_and_plan_png(tmp_path):
     assert set(g) == {"summary", "metrics", "images", "glb", "tables", "charts", "notes"}
     assert g["summary"] == "4 walls, no roofs" and g["glb"] is None
     assert g["metrics"]["walls"] == 4 and g["metrics"]["roofs"] == 0 and g["metrics"]["has"]["walls"] is True
-    assert g["images"] == ["drawing/plan.png"] and (ctx.project.root / "drawing" / "plan.png").stat().st_size > 1000
+    assert g["images"] == ["drawing/read.png", "drawing/plan.png"]
+    assert (ctx.project.root / "drawing" / "plan.png").stat().st_size > 1000
     assert [tb["title"] for tb in g["tables"]] == ["Levels (mm)", "Roofs"]
     assert g["tables"][0]["rows"][1] == ["Slab top", 275.0]
 
@@ -328,9 +329,24 @@ def test_check_flags_stale_verify_and_gate_lists_problems(tmp_path):
     t["build_model"].fn({})
     rep = t["verify_drawing"].fn({})
     g = SPECS["drawing"].gate(ctx)
-    assert g["images"] == []                          # no plan.png yet
+    assert g["images"] == ["drawing/read.png"]        # no plan.png yet, the read plan is there
     assert [f"problem: {p}" for p in rep["problems"]] == g["notes"][:len(rep["problems"])] and rep["problems"]
     d = ctx.project.step_dir("drawing")
     old = (d / "model.json").stat().st_mtime - 10
     os.utime(d / "verify.json", (old, old))
     assert any("older than model.json" in p for p in SPECS["drawing"].check(ctx))
+
+
+
+def test_build_model_writes_the_read_plan_and_the_gate_shows_it_first(tmp_path):
+    """Audit fix A4: the reviewer sees what was read (read.png) in the centre, the drawing (plan.png) below."""
+    ctx = _ctx(tmp_path)
+    t = _tools(ctx)
+    t["set_params"].fn({"params_json": json.dumps(LM)})
+    t["dwg_to_dxf"].fn({})
+    rep = t["build_model"].fn({})
+    d = ctx.project.root / "drawing"
+    assert rep["read_plan"] == "drawing/read.png" and (d / "read.png").stat().st_size > 5000
+    assert SPECS["drawing"].gate(ctx)["images"] == ["drawing/read.png"]
+    t["render_plan"].fn({})
+    assert SPECS["drawing"].gate(ctx)["images"] == ["drawing/read.png", "drawing/plan.png"]

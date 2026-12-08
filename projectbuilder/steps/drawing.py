@@ -286,7 +286,11 @@ def build_model(ctx: StepContext, _=None) -> dict:
         "levels": model["levels"], "origin": model["origin_in_drawing"]})
     _write_json(_dir(ctx) / "model.json", model)
     _write_json(_dir(ctx) / "contents.json", contents)
-    return contents
+    from projectbuilder.readplan import render_read
+    missing = ([f"{r} (no drain direction)" for r in contents["roofs_without_drain"]]
+               + [f"{r} (no pitch)" for r in contents["roofs_without_pitch"]])
+    render_read(model, _dir(ctx) / "read.png", north_deg=params.get("north_deg") or 0.0, missing=missing)
+    return {**contents, "read_plan": f"{STEP}/read.png"}
 
 
 def verify_drawing(ctx: StepContext, _=None) -> dict:
@@ -383,6 +387,11 @@ def check(ctx: StepContext) -> list[str]:
     return problems
 
 
+def gate_images(d: Path) -> list[str]:
+    """What was read (read.png) first, shown in the centre; the drawing itself (plan.png) after it."""
+    return [f"{STEP}/{n}" for n in ("read.png", "plan.png") if (d / n).is_file()]
+
+
 def gate(ctx: StepContext) -> dict:
     d = _dir(ctx)
     summary = ctx.project.step(STEP).get("summary", "")
@@ -393,8 +402,7 @@ def gate(ctx: StepContext) -> dict:
     g = empty_gate(summary)
     g["metrics"] = {k: contents[k] for k in ("roofs", "walls", "glass", "stone", "has", "walls_modelled",
                                              "glass_modelled", "stone_modelled")}
-    if (d / "plan.png").is_file():
-        g["images"] = [f"{STEP}/plan.png"]
+    g["images"] = gate_images(d)
     g["tables"] = [
         {"title": "Levels (mm)", "columns": ["Level", "mm"], "rows": [[k, v] for k, v in model["levels"].items()]},
         {"title": "Roofs", "columns": ["Roof", "Pitch (deg)", "Drains", "Eave (mm)"],

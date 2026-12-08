@@ -130,11 +130,12 @@ def _openai_input(messages) -> list:
 
 
 def _openai_turn(client, model, system, messages, tools):
-    resp = client.responses.create(
-        model=model, instructions=system, input=_openai_input(messages), max_output_tokens=MAX_TOKENS,
-        tools=[{"type": "function", "name": t.name, "description": t.description, "parameters": t.input_schema,
-                "strict": True} for t in tools],
-        reasoning={"effort": "high"}, store=False, include=["reasoning.encrypted_content"])
+    kwargs = dict(model=model, instructions=system, input=_openai_input(messages), max_output_tokens=MAX_TOKENS,
+                  reasoning={"effort": "high"}, store=False, include=["reasoning.encrypted_content"])
+    if tools:                       # a tool-free call (the runner's lesson proposal) sends no tools key
+        kwargs["tools"] = [{"type": "function", "name": t.name, "description": t.description,
+                            "parameters": t.input_schema, "strict": True} for t in tools]
+    resp = client.responses.create(**kwargs)
     raw = [_dump(i) for i in resp.output]
     content, refused = [], False
     for i in raw:
@@ -247,8 +248,24 @@ def _run_tool(by_name, b, on_event) -> dict:
                 "is_error": True}
 
 
+def model_for(client, role: str) -> str:
+    """The pinned model for a role ("step" or "fix") on the client's provider."""
+    return llm.model_for(role, "openai" if _is_openai(client) else "claude")
+
+
 def _default_model(client) -> str:
-    return llm.OPENAI_STEP_MODEL if _is_openai(client) else MODEL
+    return model_for(client, "step")
+
+
+def complete_text(client, system: str, user: str, on_event: Callable[[str, dict], None] | None = None,
+                  model: str | None = None) -> str:
+    """One tool-free call on either provider; returns the answer's text and reports its usage."""
+    model = model or _default_model(client)
+    turn = _openai_turn if _is_openai(client) else _claude_turn
+    content, _, usage, _ = turn(client, model, system, [{"role": "user", "content": user}], [])
+    if usage is not None and on_event is not None:
+        on_event("usage", {**usage, "model": model, "cost_usd": llm.cost_usd(model, usage)})
+    return "".join(b.get("text", "") for b in content if b.get("type") == "text")
 
 
 def run_agent(client, system: str, messages: list, tools: list[Tool], on_event: Callable[[str, dict], None],

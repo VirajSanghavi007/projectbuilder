@@ -89,3 +89,27 @@ export function barLayout(values, width, height, left = 44, top = 12, bottom = 1
   });
   return { bars, max, plotH, base, left, top };
 }
+
+// The step after this one (the last step stays itself): the gate moves there after Approve.
+export function nextStep(steps, step) {
+  const i = steps.indexOf(step);
+  return i >= 0 && i + 1 < steps.length ? steps[i + 1] : step;
+}
+
+// A file URL tagged with the run that made it, so a re-run or fix loads the new file, not the cached one.
+export function versioned(url, stamp) {
+  if (!stamp) return url;
+  return `${url}${url.includes("?") ? "&" : "?"}v=${encodeURIComponent(stamp)}`;
+}
+
+// N, E, S and W on the dome's horizon ring (true directions, turned by north_deg like the sun).
+export function compassPoints(radius, northDeg = 0) {
+  return [["N", 0], ["E", 90], ["S", 180], ["W", 270]].map(([label, az]) =>
+    ({ label, pos: sunDirection(az, 0, northDeg).map((v) => v * radius) }));
+}
+
+// Camera distance from the model centre: close for the model alone, outside the dome (radius 1.5 x size)
+// when the sun path is shown, so the whole dome is in view.
+export function cameraDistance(size, withDome) {
+  return withDome ? size * 1.5 * 2.4 : size * 1.4;
+}

@@ -42,6 +42,19 @@ def check_name(name: str) -> str:
     return name
 
 
+def read_state(root: Path) -> dict:
+    """state.json of a project folder. On Windows a read fails while the worker's save replaces the file, so it
+    retries for up to SAVE_RETRY_S, like the save."""
+    deadline = time.monotonic() + SAVE_RETRY_S
+    while True:
+        try:
+            return json.loads((Path(root) / "state.json").read_text(encoding="utf-8"))
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.02)
+
+
 class Project:
     def __init__(self, root: Path, state: dict):
         self.root = Path(root)

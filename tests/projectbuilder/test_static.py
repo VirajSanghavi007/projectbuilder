@@ -223,3 +223,55 @@ def test_bar_columns_are_centred_in_equal_bands():
     band = (300 - 44 - 4) / 4
     centres = [b["x"] + b["w"] / 2 for b in got["bars"]]
     assert centres == pytest.approx([44 + band * (i + 0.5) for i in range(4)])
+
+
+# ---------- audit fixes A5, A7, A8 ----------
+@node
+def test_next_step_after_approve():
+    got = run_node('const S = ["drawing", "model", "bipv", "sun", "costing"];'
+                   'return [m.nextStep(S, "drawing"), m.nextStep(S, "sun"), m.nextStep(S, "costing")];')
+    assert got == ["model", "costing", "costing"]
+
+
+def test_approve_moves_the_gate_to_the_next_step():
+    js = read("app.js")
+    assert re.search(r'\$\("approve"\)\.onclick = .*nextStep\(STEPS, shownStep\)', js)
+
+
+@node
+def test_versioned_url_changes_with_the_run():
+    got = run_node('return [m.versioned("/a/model.glb", "2026-12-08T10:00:00"), m.versioned("/a/model.glb", null),'
+                   ' m.versioned("/a/model.glb?x=1", "t")];')
+    assert got == ["/a/model.glb?v=2026-12-08T10%3A00%3A00", "/a/model.glb", "/a/model.glb?x=1&v=t"]
+
+
+def test_viewer_loads_the_glb_by_its_run_stamp():
+    js = read("app.js")
+    assert re.search(r"viewer\.load\(versioned\(fileUrl\(g\.glb\), runStamp\(", js)
+
+
+@node
+def test_compass_points_follow_north():
+    got = run_node("return [m.compassPoints(10, 0), m.compassPoints(10, 90)];")
+    north0 = {p["label"]: p["pos"] for p in got[0]}
+    assert set(north0) == {"N", "E", "S", "W"}
+    assert north0["N"] == pytest.approx([0, 0, -10]) and north0["E"] == pytest.approx([10, 0, 0])
+    north90 = {p["label"]: p["pos"] for p in got[1]}
+    assert north90["E"] == pytest.approx([0, 0, -10])      # true east is drawing up when north is 90 deg
+
+
+@node
+def test_camera_backs_off_to_show_the_whole_dome():
+    near, far = run_node("return [m.cameraDistance(20, false), m.cameraDistance(20, true)];")
+    assert far > 1.5 * 20 * 1.8 and near < far       # outside the dome (radius 1.5 x size) with room to see it
+
+
+def test_viewer_draws_compass_labels_and_a_sun_marker():
+    js = read("viewer.js")
+    assert "compassPoints(" in js and "cameraDistance(" in js
+    assert "this.sunMarker" in js and "this.sunMarker.visible = up" in js
+
+
+def test_fix_result_says_when_a_restart_is_needed():
+    js = read("app.js")
+    assert "fr.restart" in js and "kept_commit" in js

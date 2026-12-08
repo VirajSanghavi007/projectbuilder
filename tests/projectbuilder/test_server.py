@@ -375,3 +375,31 @@ def test_real_pipeline_runs_a_step_through_the_routes(tmp_path, monkeypatch):
     assert st["status"] == "at_gate", st.get("problems")
     assert st["summary"] == "read 4 roofs"
     assert Project.open(tmp_path / "projects" / "p1").step("drawing")["status"] == "at_gate"
+
+
+# ---------- audit fix A6: reading state.json while the worker replaces it ----------
+def test_state_read_retries_while_the_file_is_being_replaced(app_env, monkeypatch):
+    c, root, _, _ = app_env
+    make_project(c)
+    real = Path.read_text
+    fails = {"n": 2}
+
+    def flaky(self, *a, **k):
+        if self.name == "state.json" and fails["n"] > 0:
+            fails["n"] -= 1
+            raise PermissionError(13, "Permission denied")
+        return real(self, *a, **k)
+    monkeypatch.setattr(Path, "read_text", flaky)
+    r = c.get("/api/projects/p1")
+    assert r.status_code == 200 and r.json()["name"] == "p1" and fails["n"] == 0
+    fails["n"] = 2
+    assert c.get("/api/projects").json()[0]["name"] == "p1"
+
+
+def test_state_read_gives_up_after_the_retry_time(tmp_path, monkeypatch):
+    from projectbuilder import project as project_mod
+    (tmp_path / "state.json").write_text("{}")
+    monkeypatch.setattr(project_mod, "SAVE_RETRY_S", 0.05)
+    monkeypatch.setattr(Path, "read_text", lambda self, *a, **k: (_ for _ in ()).throw(PermissionError(13, "x")))
+    with pytest.raises(PermissionError):
+        project_mod.read_state(tmp_path)

@@ -243,11 +243,13 @@ def test_fix_code_failing_three_times_reverts_records_failure_and_says_not_possi
     assert s["proposed_lesson"] is None
 
 
-def test_fix_code_passing_commits_and_shows_diff(env):
+def test_fix_code_passing_commits_and_shows_diff(env, monkeypatch):
     project, lessons, steps, events = env
     project.set_status("model", "at_gate")
+    monkeypatch.setattr(runner_mod, "reload_changed", lambda files, root: {"reloaded": [], "restart": []})
     good = EditOutcome(True, "diff --git a/tools/x.py\n+fixed", "600 passed", "abc1234")
-    pipe, client = make(env, _write_then_finish("fixed") + [msg(text('{"rule": "r", "scope": "all"}'))],
+    pipe, client = make(env, _write_then_finish("fixed") + [finish("re-ran"),
+                                                            msg(text('{"rule": "r", "scope": "all"}'))],
                         edits=[good])
     pipe.fix("model", "fix the roof attach").result()
     s = st(env, "model")
@@ -471,3 +473,171 @@ def test_gate_shows_estimated_cost_of_the_step(env):
     u = st(env, "drawing")["gate"]["usage"]
     # two calls of 100 input + 20 output tokens on claude-opus-5-5 ($4 in, $20 out per million)
     assert u["cost_usd"] == pytest.approx(2 * (100 * 4 + 20 * 20) / 1e6)
+
+
+# ---------- audit fixes: models per role and the lesson proposal on OpenAI ----------
+from fakes_openai import FakeOpenAI, call as oa_call, resp as oa_resp, say as oa_say  # noqa: E402
+from projectbuilder import llm  # noqa: E402
+
+
+def make_openai(env, script, edits=()):
+    project, lessons, steps, events = env
+    client = FakeOpenAI(script)
+    FakeEdit.instances.clear()
+    pipe = Pipeline(project, client, lessons, None, lambda k, d: events.append((k, d)), specs=steps.specs(),
+                    code_edit_factory=lambda root: FakeEdit(edits))
+    return pipe, client
+
+
+def oa_finish(summary="done"):
+    return oa_resp(oa_call("finish_step", {"summary": summary}))
+
+
+def test_step_runs_on_the_step_model_and_fix_on_the_fix_model(env):
+    project = env[0]
+    pipe, client = make_openai(env, [oa_finish("ran"), oa_finish("fixed"),
+                                     oa_resp(oa_say('{"rule": "r", "scope": "all"}'))])
+    pipe.run_step("drawing").result()
+    pipe.fix("drawing", "R1 drains south").result()
+    assert client.calls[0]["model"] == llm.OPENAI_STEP_MODEL
+    assert client.calls[1]["model"] == llm.OPENAI_FIX_MODEL
+
+
+def test_fix_answer_resumes_on_the_fix_model(env):
+    project = env[0]
+    project.set_status("drawing", "at_gate")
+    pipe, client = make_openai(env, [oa_resp(oa_call("ask_human", {"question": "which roof?"})),
+                                     oa_finish("fixed"), oa_resp(oa_say('{"rule": "r", "scope": "all"}'))])
+    pipe.fix("drawing", "fix the drain").result()
+    assert st(env, "drawing")["status"] == "waiting_human"
+    pipe.answer("drawing", "R1").result()
+    assert [c["model"] for c in client.calls[:2]] == [llm.OPENAI_FIX_MODEL] * 2
+    assert st(env, "drawing")["status"] == "at_gate"
+
+
+def test_lesson_proposal_works_on_openai_and_counts_its_usage(env):
+    project = env[0]
+    project.set_status("drawing", "at_gate")
+    pipe, client = make_openai(env, [oa_finish("R1 now drains S"),
+                                     oa_resp(oa_say('{"rule": "R1 drains south here", "scope": "surface"}'))])
+    pipe.fix("drawing", "R1 drains south, not north").result()
+    s = st(env, "drawing")
+    assert s["proposed_lesson"] == {"rule": "R1 drains south here", "scope": "surface"}
+    assert not client.calls[1].get("tools")
+    assert client.calls[1]["model"] == llm.OPENAI_STEP_MODEL
+    assert s["gate"]["usage"]["output_tokens"] == 100      # 50 for the fix turn + 50 for the proposal
+
+
+def test_lesson_proposal_usage_counted_on_claude(env):
+    project = env[0]
+    project.set_status("drawing", "at_gate")
+    pipe, _ = make(env, [finish("ok"), msg(text('{"rule": "r", "scope": "all"}'))])
+    pipe.fix("drawing", "x").result()
+    assert st(env, "drawing")["gate"]["usage"]["output_tokens"] == 40
+
+
+# ---------- audit fix A3: a kept script edit is loaded and the step's tools re-run ----------
+from projectbuilder import runner as runner_mod  # noqa: E402
+
+
+def test_changed_files_from_a_git_diff():
+    diff = ("diff --git a/tools/fit_tiles.py b/tools/fit_tiles.py\n+x\n"
+            "diff --git a/tests/test_new.py b/tests/test_new.py\n+y\n"
+            "diff --git a/projectbuilder/steps/model.py b/projectbuilder/steps/model.py\n")
+    assert runner_mod.changed_files(diff) == ["tools/fit_tiles.py", "tests/test_new.py",
+                                               "projectbuilder/steps/model.py"]
+    assert runner_mod.changed_files("") == []
+
+
+def test_reload_changed_reloads_a_tools_module_and_flags_app_code(tmp_path, monkeypatch):
+    import importlib
+    import sys
+    (tmp_path / "tools").mkdir()
+    mod = tmp_path / "tools" / "pb_probe_reload.py"
+    mod.write_text("VALUE = 1\n")
+    monkeypatch.syspath_prepend(str(tmp_path / "tools"))
+    importlib.invalidate_caches()
+    import pb_probe_reload
+    assert pb_probe_reload.VALUE == 1
+    mod.write_text("VALUE = 2  # edited\n")
+    out = runner_mod.reload_changed(["tools/pb_probe_reload.py", "tools/not_loaded.py", "tests/test_x.py"],
+                                    tmp_path)
+    assert sys.modules["pb_probe_reload"].VALUE == 2
+    assert out == {"reloaded": ["pb_probe_reload"], "restart": []}
+    out = runner_mod.reload_changed(["projectbuilder/steps/model.py", "dynamo/maitri_revit.py"], tmp_path)
+    assert out == {"reloaded": [], "restart": ["projectbuilder/steps/model.py"]}
+    sys.modules.pop("pb_probe_reload", None)
+
+
+def test_kept_edit_is_loaded_then_the_agent_reruns_the_tools_before_the_gate(env, monkeypatch):
+    project, lessons, steps, events = env
+    project.set_status("model", "at_gate")
+    loaded = []
+    monkeypatch.setattr(runner_mod, "reload_changed",
+                        lambda files, root: loaded.append(files) or {"reloaded": ["x"], "restart": []})
+    good = EditOutcome(True, "diff --git a/tools/x.py b/tools/x.py\n+fixed", "600 passed", "abc1234")
+    script = _write_then_finish("edited") + [msg(tool("echo", {"x": "rerun"})), finish("re-ran with the fix"),
+                                             msg(text('{"rule": "r", "scope": "all"}'))]
+    pipe, client = make(env, script, edits=[good])
+    pipe.fix("model", "fix the roof attach").result()
+    s = st(env, "model")
+    assert loaded == [["tools/x.py"]]
+    assert ("model", "rerun") in steps.tool_calls
+    note = client.calls[2]["messages"][-1]["content"][0]["content"]
+    assert "abc1234" in note and "re-run" in note
+    assert s["status"] == "at_gate" and s["summary"] == "re-ran with the fix"
+    assert s["fix_result"] == {"ok": True, "diff": "diff --git a/tools/x.py b/tools/x.py\n+fixed",
+                               "commit": "abc1234"}
+    assert client.script == []
+
+
+def test_kept_edit_of_app_code_tells_the_reviewer_to_restart(env, monkeypatch):
+    project = env[0]
+    project.set_status("model", "at_gate")
+    monkeypatch.setattr(runner_mod, "reload_changed",
+                        lambda files, root: {"reloaded": [], "restart": ["projectbuilder/steps/model.py"]})
+    good = EditOutcome(True, "diff --git a/projectbuilder/steps/model.py b/projectbuilder/steps/model.py\n+x",
+                       "ok", "def5678")
+    pipe, client = make(env, _write_then_finish("edited") + [finish("done"),
+                                                             msg(text('{"rule": "r", "scope": "all"}'))],
+                        edits=[good])
+    pipe.fix("model", "change the step code").result()
+    fr = st(env, "model")["fix_result"]
+    assert fr["restart"] == ["projectbuilder/steps/model.py"]
+    assert "restart" in client.calls[2]["messages"][-1]["content"][0]["content"].lower()
+
+
+def test_kept_edit_survives_a_question_during_the_rerun(env, monkeypatch):
+    project = env[0]
+    project.set_status("model", "at_gate")
+    monkeypatch.setattr(runner_mod, "reload_changed", lambda files, root: {"reloaded": [], "restart": []})
+    good = EditOutcome(True, "diff --git a/tools/x.py b/tools/x.py\n+fixed", "ok", "abc1234")
+    script = _write_then_finish("edited") + [msg(tool("ask_human", {"question": "which roof?"})),
+                                             finish("done"), msg(text('{"rule": "r", "scope": "all"}'))]
+    pipe, client = make(env, script, edits=[good])
+    pipe.fix("model", "fix it").result()
+    assert st(env, "model")["status"] == "waiting_human"
+    pipe.answer("model", "R1").result()
+    s = st(env, "model")
+    assert s["status"] == "at_gate" and s["fix_result"]["commit"] == "abc1234"
+    assert client.script == []
+
+
+def test_changed_files_ignores_diff_body_lines():
+    diff = "diff --git a/tools/a.py b/tools/a.py\n+# see a/old b/new for details\n--- a/tools/a.py\n"
+    assert runner_mod.changed_files(diff) == ["tools/a.py"]
+
+
+def test_reload_changed_needs_no_restart_for_static_files(tmp_path):
+    out = runner_mod.reload_changed(["projectbuilder/static/app.js", "projectbuilder/prompts/fix.md"], tmp_path)
+    assert out == {"reloaded": [], "restart": []}
+
+
+def test_reload_changed_leaves_a_same_named_module_from_elsewhere(tmp_path, monkeypatch):
+    import sys
+    import types
+    (tmp_path / "tools").mkdir()
+    other = types.ModuleType("pb_probe_other")
+    other.__file__ = str(tmp_path / "elsewhere" / "pb_probe_other.py")
+    monkeypatch.setitem(sys.modules, "pb_probe_other", other)
+    assert runner_mod.reload_changed(["tools/pb_probe_other.py"], tmp_path) == {"reloaded": [], "restart": []}

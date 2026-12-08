@@ -3,7 +3,7 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { domePoints, ramp, sunAt, sunDirection, yieldByPanel } from "./sunmath.js";
+import { cameraDistance, compassPoints, domePoints, ramp, sunAt, sunDirection, yieldByPanel } from "./sunmath.js";
 
 // Same colours as projectbuilder/export3d.py PANEL_COLORS (sRGB 0-255).
 export const KIND_COLORS = {
@@ -31,6 +31,11 @@ export class Viewer {
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
     this.scene.add(this.sun, this.sun.target);
+    // A small sun on the dome for the chosen day and time.
+    this.sunMarker = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), new THREE.MeshBasicMaterial({ color: 0xffb000 }));
+    this.sunMarker.visible = false;
+    this.scene.add(this.sunMarker);
+    this.framedDome = false;
     this.ground = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.ShadowMaterial({ opacity: 0.25 }));
     this.ground.rotation.x = -Math.PI / 2;
     this.ground.receiveShadow = true;
@@ -97,7 +102,8 @@ export class Viewer {
     this.ground.scale.set(this.size * 4, this.size * 4, 1);
     this.ground.position.set(this.center.x, box.min.y - 0.01, this.center.z);
     this.controls.target.copy(this.center);
-    this.camera.position.copy(this.center).add(new THREE.Vector3(1.3, 1.1, 1.5).multiplyScalar(this.size));
+    this.framedDome = false;
+    this.frame(false);
     const cam = this.sun.shadow.camera;
     cam.left = cam.bottom = -this.size;
     cam.right = cam.top = this.size;
@@ -161,11 +167,38 @@ export class Viewer {
       .join("") || "<div>panels</div>";
   }
 
+  // Camera on the usual diagonal, at a distance that shows the model, or the whole dome when there is one.
+  frame(withDome) {
+    const dir = new THREE.Vector3(1.3, 1.1, 1.5).normalize();
+    this.camera.position.copy(this.center).add(dir.multiplyScalar(cameraDistance(this.size, withDome)));
+    this.camera.far = Math.max(5000, cameraDistance(this.size, true) * 4);
+    this.camera.updateProjectionMatrix();
+  }
+
   setSunPath(sunpath, northDeg = 0) {
     this.sunpath = sunpath;
     this.northDeg = northDeg || 0;
     this.drawDome();
+    if (sunpath && this.model && !this.framedDome) {   // once per model, so the reviewer's own orbit is kept
+      this.frame(true);
+      this.framedDome = true;
+    }
     this.placeSun();
+  }
+
+  label(text, pos, size) {
+    const c = document.createElement("canvas");
+    c.width = c.height = 64;
+    const g = c.getContext("2d");
+    g.font = "bold 44px sans-serif";
+    g.textAlign = "center";
+    g.textBaseline = "middle";
+    g.fillStyle = text === "N" ? "#c0392b" : "#374151";
+    g.fillText(text, 32, 34);
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false }));
+    s.position.copy(pos);
+    s.scale.set(size, size, 1);
+    return s;
   }
 
   drawDome() {
@@ -186,6 +219,9 @@ export class Viewer {
     const ring = [];
     for (let a = 0; a <= 360; a += 5) ring.push({ az: a, el: 0 });
     add(ring, 0x6b7280);
+    for (const p of compassPoints(r * 1.08, this.northDeg)) {
+      this.dome.add(this.label(p.label, new THREE.Vector3(...p.pos).add(this.center), r * 0.12));
+    }
     this.scene.add(this.dome);
   }
 
@@ -207,6 +243,10 @@ export class Viewer {
     const d = sunDirection(pos.az, pos.el, this.northDeg);
     this.sun.visible = up;
     this.sun.position.copy(this.center).add(new THREE.Vector3(...d).multiplyScalar(this.size * 2));
+    const shown = !!(this.sunpath && this.day && this.sunpath.days[this.day]);
+    this.sunMarker.visible = up && shown;
+    this.sunMarker.position.copy(this.center).add(new THREE.Vector3(...d).multiplyScalar(this.size * 1.5));
+    this.sunMarker.scale.setScalar(this.size * 0.03);
     this.sun.target.position.copy(this.center);
   }
 }

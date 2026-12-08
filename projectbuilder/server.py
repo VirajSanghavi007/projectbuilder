@@ -28,6 +28,7 @@ from pydantic import BaseModel, field_validator
 from projectbuilder import llm
 from projectbuilder.lessons import LessonStore
 from projectbuilder.project import STEPS, TITLES, Project, check_name
+from projectbuilder.project import read_state as read_project_state
 from projectbuilder.revit_job import PYREVIT
 from projectbuilder.runner import Pipeline
 
@@ -177,7 +178,7 @@ def create_app(root: Path, client_factory, revit_factory, pipeline_factory=Pipel
         return {"ok": True}
 
     def read_state(r: Path) -> dict:
-        return json.loads((r / "state.json").read_text(encoding="utf-8"))
+        return read_project_state(r)
 
     # ---------- UI ----------
     @app.get("/", response_class=HTMLResponse)

@@ -1,6 +1,6 @@
 // The page: project list, steps and the review gate, lessons tab. State is re-fetched on every event.
 import { Viewer } from "./viewer.js";
-import { barLayout } from "./sunmath.js";
+import { barLayout, nextStep, versioned } from "./sunmath.js";
 
 const STEPS = ["drawing", "model", "bipv", "sun", "costing"];
 const TITLES = { drawing: "1. Read + clean drawing", model: "2. 3D model", bipv: "3. BIPV components",
@@ -183,9 +183,13 @@ function renderFixResult(fr) {
   box.hidden = !fr;
   if (!fr) return;
   if (fr.ok === false) {
-    box.innerHTML = `<p class="error">${esc(fr.message)}</p>` + (fr.test_output ? `<pre>${esc(fr.test_output)}</pre>` : "");
+    box.innerHTML = `<p class="error">${esc(fr.message)}</p>` +
+      (fr.kept_commit ? `<p>An earlier edit of this fix was kept (commit ${esc(fr.kept_commit.slice(0, 7))}).</p>` : "") +
+      (fr.test_output ? `<pre>${esc(fr.test_output)}</pre>` : "");
   } else {
     box.innerHTML = `<p>Fix applied${fr.commit ? ` (commit ${esc(fr.commit.slice(0, 7))})` : ""}.</p>` +
+      (fr.restart && fr.restart.length ? `<p class="error">Restart ProjectBuilder to use the changed app code ` +
+        `(${fr.restart.map(esc).join(", ")}).</p>` : "") +
       (fr.diff ? `<details><summary>Code change</summary><pre>${esc(fr.diff)}</pre></details>` : "");
   }
 }
@@ -210,7 +214,7 @@ async function act(fn) {
 
 function wireGate() {
   const step = () => `/api/projects/${enc(current)}/steps/${shownStep}`;
-  $("approve").onclick = () => act(() => post(`${step()}/approve`));
+  $("approve").onclick = () => act(async () => { await post(`${step()}/approve`); shownStep = nextStep(STEPS, shownStep); });
   $("rerun").onclick = () => act(() => post(`${step()}/rerun`));
   $("apply-fix").onclick = () => act(async () => {
     await post(`${step()}/fix`, { text: $("fix-text").value });
@@ -255,7 +259,7 @@ async function renderViewer() {
     return;
   }
   try {
-    await viewer.load(fileUrl(g.glb));
+    await viewer.load(versioned(fileUrl(g.glb), runStamp(state.steps[shownStep])));
   } catch (e) {
     $("gate-error").textContent = `Could not load the 3D model: ${e.message}`;
     return;
@@ -272,6 +276,12 @@ async function renderViewer() {
   }
   viewer.setYields(panels, g.yields ? await getJson(g.yields) : null);
   setSun();
+}
+
+// When the shown step last produced its result: a new run or fix gives the glb a new URL.
+function runStamp(s) {
+  const runs = s.runs || [];
+  return runs.length ? runs[runs.length - 1].t : null;
 }
 
 function setSun() {

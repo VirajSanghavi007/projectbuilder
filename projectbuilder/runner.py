@@ -8,8 +8,10 @@ Future, so one project never runs two things at the same time.
 
 from __future__ import annotations
 
+import importlib
 import json
 import re
+import sys
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
@@ -25,6 +27,36 @@ NOT_POSSIBLE = "The requested change is not possible or did not work: tests fail
 LESSON_ASK = ("Write the reusable rule this fix teaches, one line, and its scope: surface, project or all. "
               'Answer only with JSON: {"rule": "...", "scope": "surface|project|all"}.')
 USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+
+
+LOADED_NOTE = ("Your edit passed the full test suite and is committed ({commit}). {how} Now re-run the step's tools "
+               "that the change affects, so the outputs come from the fixed code, then call finish_step.")
+
+
+def changed_files(diff: str) -> list[str]:
+    """Paths of the files in a git diff, in order."""
+    return [line.split(" b/", 1)[1] for line in diff.splitlines()
+            if line.startswith("diff --git a/") and " b/" in line]
+
+
+def reload_changed(files: list[str], root: Path) -> dict:
+    """Load a kept script edit into this process. tools/*.py modules already imported are reloaded (the steps
+    import them inside their functions, so the next call uses the new code). dynamo/ scripts run in Revit's own
+    process and need nothing. projectbuilder/ code cannot be swapped safely while the app runs: it is listed
+    under "restart"."""
+    out = {"reloaded": [], "restart": []}
+    tools_dir = (Path(root) / "tools").resolve()
+    for f in files:
+        parts = Path(f).parts
+        if parts and parts[0] == "projectbuilder" and f.endswith(".py"):
+            out["restart"].append(f)
+        elif len(parts) == 2 and parts[0] == "tools" and f.endswith(".py"):
+            name = Path(f).stem
+            mod = sys.modules.get(name)
+            if mod is not None and Path(getattr(mod, "__file__", "") or "").resolve().parent == tools_dir:
+                importlib.reload(mod)
+                out["reloaded"].append(name)
+    return out
 
 
 class Pipeline:
@@ -184,9 +216,10 @@ class Pipeline:
             edit = self.code_edit_factory(self.root)
             system = self._fix_system(step)
             tools = self._tools(step, ctx, "fix", edit)
-            res = agent.resume_agent(self.client, system, messages, tools, text, ctx.on_event)
+            res = agent.resume_agent(self.client, system, messages, tools, text, ctx.on_event,
+                                     model=self._fix_model())
             self._fix_loop(step, ctx, system, tools, edit, res, st["fix"]["text"], st["fix"].get("attempt", 0),
-                           st["fix"].get("was_approved", False))
+                           st["fix"].get("was_approved", False), st["fix"].get("kept"))
         else:
             system, _ = self.build_system(step)
             tools = self._tools(step, ctx, "run")
@@ -251,14 +284,17 @@ class Pipeline:
                  f"Problems at the gate: {json.dumps(st.get('problems', []))}\nGate metrics: "
                  f"{json.dumps(gate.get('metrics', {}), default=str)}")
         messages = [{"role": "user", "content": first}]
-        res = agent.run_agent(self.client, system, messages, tools, ctx.on_event)
+        res = agent.run_agent(self.client, system, messages, tools, ctx.on_event, model=self._fix_model())
         self._fix_loop(step, ctx, system, tools, edit, res, text, 0, was_approved)
 
-    def _fix_loop(self, step, ctx, system, tools, edit, res, text, attempt, was_approved):
+    def _fix_loop(self, step, ctx, system, tools, edit, res, text, attempt, was_approved, kept=None):
+        """kept: the committed edit of this fix ({diff, commit, restart}) once the suite passed; the agent then
+        re-runs the step's tools on the loaded code before the gate."""
         while True:
             self._save_messages(step, res.messages)
             if res.status == "asked":
-                self.project.step(step)["fix"] = {"text": text, "attempt": attempt, "was_approved": was_approved}
+                self.project.step(step)["fix"] = {"text": text, "attempt": attempt, "was_approved": was_approved,
+                                                  "kept": kept}
                 self._status(step, "waiting_human", question=res.question)
                 return
             if res.status == "failed":
@@ -274,32 +310,50 @@ class Pipeline:
                                         f"(attempt {attempt} of {MAX_FIX_ATTEMPTS}). Test output:\n"
                                         f"{outcome.test_output[-3000:]}\nTry a different change, or call finish_step "
                                         "and say plainly why the request is not possible.")
-                    res = agent.run_agent(self.client, system, res.messages, tools, ctx.on_event)
+                    res = agent.run_agent(self.client, system, res.messages, tools, ctx.on_event,
+                                          model=self._fix_model())
                     continue
                 self.lessons.record_failure(step, self.project.name, text, outcome.diff, outcome.test_output)
-                self._to_gate(step, ctx, res.summary, self.specs[step].check(ctx),
-                              fix_result={"ok": False, "message": NOT_POSSIBLE, "test_output": outcome.test_output},
+                fix_result = {"ok": False, "message": NOT_POSSIBLE, "test_output": outcome.test_output}
+                if kept:
+                    fix_result["kept_commit"] = kept["commit"]
+                self._to_gate(step, ctx, res.summary, self.specs[step].check(ctx), fix_result=fix_result,
                               proposed_lesson=None)
                 return
-            problems = self.specs[step].check(ctx)
-            fix_result = {"ok": True, "diff": outcome.diff if outcome else ""}
             if outcome is not None and outcome.commit:
-                fix_result["commit"] = outcome.commit
-            self._to_gate(step, ctx, res.summary, problems, fix_result=fix_result,
-                          proposed_lesson=self._propose_lesson(text, res.summary))
+                loaded = reload_changed(changed_files(outcome.diff), self.root)
+                kept = {"diff": ((kept or {}).get("diff", "") + outcome.diff), "commit": outcome.commit,
+                        "restart": (kept or {}).get("restart", []) + loaded["restart"]}
+                how = "The changed tool modules are loaded now."
+                if loaded["restart"]:
+                    how += (" These app files only take effect after ProjectBuilder is restarted: "
+                            + ", ".join(loaded["restart"]) + "; say so in your summary.")
+                self._reply_to_last(res.messages, LOADED_NOTE.format(commit=outcome.commit, how=how))
+                res = agent.run_agent(self.client, system, res.messages, tools, ctx.on_event, model=self._fix_model())
+                continue
+            problems = self.specs[step].check(ctx)
+            fix_result = {"ok": True, "diff": kept["diff"] if kept else ""}
+            if kept:
+                fix_result["commit"] = kept["commit"]
+                if kept["restart"]:
+                    fix_result["restart"] = kept["restart"]
+            lesson = self._propose_lesson(text, res.summary, ctx.on_event)
+            self._to_gate(step, ctx, res.summary, problems, fix_result=fix_result, proposed_lesson=lesson)
             if was_approved:
                 self.project.mark_stale_after(step)
             return
 
-    def _propose_lesson(self, fix_text: str, summary: str) -> dict:
+    def _fix_model(self) -> str:
+        return agent.model_for(self.client, "fix")
+
+    def _propose_lesson(self, fix_text: str, summary: str, on_event=None) -> dict:
         fallback = {"rule": fix_text.strip(), "scope": "project"}
         try:
-            resp = agent._call(self.client, agent.MODEL, "You turn a reviewer's fix into a short reusable rule.",
-                               [{"role": "user", "content": f"Fix request: {fix_text}\nWhat was done: {summary}\n\n"
-                                 + LESSON_ASK}], [])
+            txt = agent.complete_text(self.client, "You turn a reviewer's fix into a short reusable rule.",
+                                      f"Fix request: {fix_text}\nWhat was done: {summary}\n\n" + LESSON_ASK,
+                                      on_event)
         except Exception:
             return fallback
-        txt = "".join(getattr(b, "text", "") or "" for b in resp.content if getattr(b, "type", "") == "text")
         m = re.search(r"\{.*\}", txt, re.S)
         try:
             d = json.loads(m.group(0)) if m else None
