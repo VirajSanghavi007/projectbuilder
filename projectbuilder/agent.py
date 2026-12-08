@@ -81,9 +81,11 @@ def _result_text(value) -> str:
 def _call(client, model, system, messages, tools):
     clean = [{k: v for k, v in m.items() if not k.startswith("_")} for m in messages]
     kwargs = dict(model=model, max_tokens=MAX_TOKENS, system=[{"type": "text", "text": system}],
-                  messages=clean, tools=[t.to_api() for t in tools], thinking={"type": "adaptive"},
+                  messages=clean, thinking={"type": "adaptive"},
                   output_config={"effort": "high"}, cache_control={"type": "ephemeral"},
                   betas=["server-side-fallback-2026-07-01"], fallbacks="default")
+    if tools:                       # a tool-free call (the runner's lesson proposal) sends no tools key
+        kwargs["tools"] = [t.to_api() for t in tools]
     with client.beta.messages.stream(**kwargs) as stream:
         return stream.get_final_message()
 

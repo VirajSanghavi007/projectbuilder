@@ -1,0 +1,312 @@
+"""The pipeline for one project: run a step's agent, check its output, stop at the review gate, and handle the
+reviewer's answer, approval, re-run or fix prompt. Fixes may edit scripts through CodeEdit (kept only if the
+full test suite passes, at most 3 attempts); a fix that keeps failing is saved as a failed attempt.
+
+Every public method validates at once and then runs its work on the project's single worker thread, returning a
+Future, so one project never runs two things at the same time.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import threading
+from concurrent.futures import Future, ThreadPoolExecutor
+from pathlib import Path
+
+from projectbuilder import agent
+from projectbuilder.code_edit import CodeEdit
+from projectbuilder.project import STEPS, Project, _now
+from projectbuilder.steps import PROMPTS, ROOT, SPECS, StepContext
+
+MAX_CHECK_RETRIES = 2
+MAX_FIX_ATTEMPTS = 3
+NOT_POSSIBLE = "The requested change is not possible or did not work: tests failed. Nothing was changed."
+LESSON_ASK = ("Write the reusable rule this fix teaches, one line, and its scope: surface, project or all. "
+              'Answer only with JSON: {"rule": "...", "scope": "surface|project|all"}.')
+USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+
+
+class Pipeline:
+    def __init__(self, project: Project, client, lessons, revit, on_event, specs=SPECS,
+                 code_edit_factory=CodeEdit, root: Path = ROOT):
+        self.project = project
+        self.client = client
+        self.lessons = lessons
+        self.revit = revit
+        self.on_event = on_event
+        self.specs = specs
+        self.code_edit_factory = code_edit_factory
+        self.root = Path(root)
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"pb-{project.name}")
+        self._lock = threading.RLock()
+        self._usage: dict[str, dict] = {}
+
+    # ---------- plumbing ----------
+    def _submit(self, fn, *args) -> Future:
+        def job():
+            step = args[0]
+            try:
+                fn(*args)
+            except Exception as e:   # never leave a step stuck in "running"
+                self._status(step, "failed", problems=[f"internal error: {type(e).__name__}: {e}"])
+        return self._pool.submit(job)
+
+    def _event(self, step: str):
+        def on(kind, data):
+            if kind == "usage":
+                u = self._usage.setdefault(step, {k: 0 for k in USAGE_KEYS})
+                for k in USAGE_KEYS:
+                    u[k] += data.get(k, 0)
+                with open(self.project.root / "log" / "usage.jsonl", "a", encoding="utf-8") as f:
+                    f.write(json.dumps({"t": _now(), "step": step, **data}) + "\n")
+            self.project.log_event(step, kind, data)
+            self.on_event(kind, {"step": step, **data})
+        return on
+
+    def _status(self, step, status, **info):
+        with self._lock:
+            self.project.set_status(step, status, **info)
+        self.on_event("status", {"step": step, "status": status})
+
+    def _ctx(self, step) -> StepContext:
+        return StepContext(project=self.project, revit=self.revit, on_event=self._event(step))
+
+    def _messages_path(self, step) -> Path:
+        return self.project.step_dir(step) / "agent.json"
+
+    def _save_messages(self, step, messages) -> None:
+        self._messages_path(step).write_text(json.dumps(messages, indent=1, default=str), encoding="utf-8")
+
+    def build_system(self, step: str) -> tuple[str, list[str]]:
+        block, ids = self.lessons.prompt_block(step, self.project.name)
+        parts = [(PROMPTS / "system.md").read_text(encoding="utf-8"),
+                 "# Step brief\n\n" + self.specs[step].brief()]
+        if block:
+            parts.append("# Lessons\n\n" + block)
+        parts.append("# Project prompt\n\n" + self.project.state["prompt"])
+        return "\n\n".join(parts), ids
+
+    def _start_message(self, step: str) -> str:
+        done = [f"- {self.specs[s].title}: {self.project.step(s).get('summary', '')}"
+                for s in STEPS[:STEPS.index(step)] if self.project.step(s)["status"] == "approved"]
+        msg = f"Run the step \"{self.specs[step].title}\" now."
+        if done:
+            msg += "\n\nEarlier steps (approved by the reviewer):\n" + "\n".join(done)
+        msg += "\n\nProject parameters so far: " + json.dumps(self.project.params, default=str)
+        return msg
+
+    @staticmethod
+    def _reply_to_last(messages: list, text: str) -> None:
+        """Answer every tool call of the last assistant turn (finish_step gets the text), so the next request
+        is valid: each tool_use needs a tool_result in the following user message."""
+        uses = [b for b in messages[-1]["content"] if isinstance(b, dict) and b.get("type") == "tool_use"]
+        messages[-1].pop("_pending_results", None)
+        messages.append({"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": b["id"],
+             "content": text if b["name"] == "finish_step" else "not run: the turn ended with finish_step"}
+            for b in uses] or text})
+
+    def _tools(self, step, ctx, mode, edit=None):
+        tools = self.specs[step].tools(ctx)
+        if mode == "fix" and edit is not None:
+            tools = tools + edit.tools()
+        return tools
+
+    # ---------- run a step ----------
+    def run_step(self, step: str) -> Future:
+        self._check_step(step)
+        return self._submit(self._run, step)
+
+    def _check_step(self, step):
+        if step not in STEPS:
+            raise KeyError(step)
+
+    def _run(self, step: str) -> None:
+        self._usage.pop(step, None)
+        system, ids = self.build_system(step)
+        self._status(step, "running", problems=[], question=None, fix_result=None, proposed_lesson=None,
+                     lessons_used=ids, mode="run", fix=None)
+        ctx = self._ctx(step)
+        tools = self._tools(step, ctx, "run")
+        messages = [{"role": "user", "content": self._start_message(step)}]
+        res = agent.run_agent(self.client, system, messages, tools, ctx.on_event)
+        self._after(step, ctx, system, tools, res)
+
+    def _after(self, step, ctx, system, tools, res, retries=MAX_CHECK_RETRIES) -> agent.AgentResult | None:
+        """Common tail: save the transcript, then question / failure / checks (with retries) / gate.
+        Returns the finished result once at the gate, else None."""
+        while True:
+            self._save_messages(step, res.messages)
+            if res.status == "asked":
+                self._status(step, "waiting_human", question=res.question)
+                return None
+            if res.status == "failed":
+                self._status(step, "failed", problems=[res.summary])
+                return None
+            problems = self.specs[step].check(ctx)
+            if problems and retries > 0:
+                retries -= 1
+                self._reply_to_last(res.messages, "Checks failed:\n- " + "\n- ".join(problems)
+                                    + "\nFix what you can with the tools, then call finish_step again. If a problem "
+                                      "cannot be fixed by you, explain it in the summary.")
+                res = agent.run_agent(self.client, system, res.messages, tools, ctx.on_event)
+                continue
+            self._to_gate(step, ctx, res.summary, problems)
+            return res
+
+    def _to_gate(self, step, ctx, summary, problems, **extra):
+        with self._lock:
+            st = self.project.step(step)
+            st["summary"] = summary
+            gate = self.specs[step].gate(ctx)
+            gate["usage"] = dict(self._usage.get(step, {k: 0 for k in USAGE_KEYS}))
+            st["runs"].append({"t": _now(), "mode": st.get("mode", "run"), "problems": len(problems),
+                               "usage": gate["usage"]})
+        self._status(step, "at_gate", summary=summary, problems=problems, gate=gate, question=None, **extra)
+
+    # ---------- answer / approve / rerun ----------
+    def answer(self, step: str, text: str) -> Future:
+        self._check_step(step)
+        if self.project.step(step)["status"] != "waiting_human":
+            raise ValueError(f"step {step} is not waiting for an answer")
+        return self._submit(self._answer, step, text)
+
+    def _answer(self, step, text):
+        st = self.project.step(step)
+        mode = st.get("mode", "run")
+        messages = json.loads(self._messages_path(step).read_text(encoding="utf-8"))
+        self._status(step, "running", question=None)
+        ctx = self._ctx(step)
+        if mode == "fix":
+            edit = self.code_edit_factory(self.root)
+            system = self._fix_system(step)
+            tools = self._tools(step, ctx, "fix", edit)
+            res = agent.resume_agent(self.client, system, messages, tools, text, ctx.on_event)
+            self._fix_loop(step, ctx, system, tools, edit, res, st["fix"]["text"], st["fix"].get("attempt", 0),
+                           st["fix"].get("was_approved", False))
+        else:
+            system, _ = self.build_system(step)
+            tools = self._tools(step, ctx, "run")
+            res = agent.resume_agent(self.client, system, messages, tools, text, ctx.on_event)
+            self._after(step, ctx, system, tools, res)
+
+    def approve(self, step: str) -> Future | None:
+        self._check_step(step)
+        with self._lock:
+            if self.project.step(step)["status"] != "at_gate":
+                raise ValueError(f"step {step} can be approved only at_gate, it is "
+                                 f"{self.project.step(step)['status']}")
+            self._status(step, "approved")
+        i = STEPS.index(step)
+        if i + 1 < len(STEPS):
+            return self.run_step(STEPS[i + 1])
+        return None
+
+    def rerun(self, step: str) -> Future:
+        self._check_step(step)
+        if self.project.step(step)["status"] == "running":
+            raise ValueError(f"step {step} is running")
+        self.project.mark_stale_after(step)
+        return self.run_step(step)
+
+    # ---------- fix ----------
+    def _fix_system(self, step):
+        system, _ = self.build_system(step)
+        return system + "\n\n# Fix mode\n\n" + (PROMPTS / "fix.md").read_text(encoding="utf-8")
+
+    def fix(self, step: str, text: str) -> Future:
+        self._check_step(step)
+        status = self.project.step(step)["status"]
+        if status not in ("at_gate", "approved", "failed"):
+            raise ValueError(f"a fix needs the step at its gate, approved or failed; it is {status}")
+        return self._submit(self._fix, step, text, status == "approved")
+
+    def _fix(self, step, text, was_approved):
+        self._usage.pop(step, None)
+        st = self.project.step(step)
+        edit = self.code_edit_factory(self.root)
+        try:
+            edit.start()
+        except RuntimeError as e:
+            self._status(step, "failed", problems=[f"cannot start a fix: {e}"])
+            return
+        system = self._fix_system(step)
+        _, ids = self.build_system(step)
+        self._status(step, "running", mode="fix", fix={"text": text, "attempt": 0, "was_approved": was_approved},
+                     lessons_used=ids, fix_result=None, proposed_lesson=None)
+        ctx = self._ctx(step)
+        tools = self._tools(step, ctx, "fix", edit)
+        gate = st.get("gate") or {}
+        first = (f"Fix request from the reviewer:\n{text}\n\nThe step's current result: {st.get('summary', '')}\n"
+                 f"Problems at the gate: {json.dumps(st.get('problems', []))}\nGate metrics: "
+                 f"{json.dumps(gate.get('metrics', {}), default=str)}")
+        messages = [{"role": "user", "content": first}]
+        res = agent.run_agent(self.client, system, messages, tools, ctx.on_event)
+        self._fix_loop(step, ctx, system, tools, edit, res, text, 0, was_approved)
+
+    def _fix_loop(self, step, ctx, system, tools, edit, res, text, attempt, was_approved):
+        while True:
+            self._save_messages(step, res.messages)
+            if res.status == "asked":
+                self.project.step(step)["fix"] = {"text": text, "attempt": attempt, "was_approved": was_approved}
+                self._status(step, "waiting_human", question=res.question)
+                return
+            if res.status == "failed":
+                if edit.changed():
+                    edit.revert()
+                self._status(step, "failed", problems=[res.summary])
+                return
+            outcome = edit.finish(f"fix({step}): {text}") if edit.changed() else None
+            if outcome is not None and not outcome.kept:
+                attempt += 1
+                if attempt < MAX_FIX_ATTEMPTS:
+                    self._reply_to_last(res.messages, "The full test suite failed, so your edit was reverted "
+                                        f"(attempt {attempt} of {MAX_FIX_ATTEMPTS}). Test output:\n"
+                                        f"{outcome.test_output[-3000:]}\nTry a different change, or call finish_step "
+                                        "and say plainly why the request is not possible.")
+                    res = agent.run_agent(self.client, system, res.messages, tools, ctx.on_event)
+                    continue
+                self.lessons.record_failure(step, self.project.name, text, outcome.diff, outcome.test_output)
+                self._to_gate(step, ctx, res.summary, self.specs[step].check(ctx),
+                              fix_result={"ok": False, "message": NOT_POSSIBLE, "test_output": outcome.test_output},
+                              proposed_lesson=None)
+                return
+            problems = self.specs[step].check(ctx)
+            fix_result = {"ok": True, "diff": outcome.diff if outcome else ""}
+            if outcome is not None and outcome.commit:
+                fix_result["commit"] = outcome.commit
+            self._to_gate(step, ctx, res.summary, problems, fix_result=fix_result,
+                          proposed_lesson=self._propose_lesson(text, res.summary))
+            if was_approved:
+                self.project.mark_stale_after(step)
+            return
+
+    def _propose_lesson(self, fix_text: str, summary: str) -> dict:
+        fallback = {"rule": fix_text.strip(), "scope": "project"}
+        try:
+            resp = agent._call(self.client, agent.MODEL, "You turn a reviewer's fix into a short reusable rule.",
+                               [{"role": "user", "content": f"Fix request: {fix_text}\nWhat was done: {summary}\n\n"
+                                 + LESSON_ASK}], [])
+        except Exception:
+            return fallback
+        txt = "".join(getattr(b, "text", "") or "" for b in resp.content if getattr(b, "type", "") == "text")
+        m = re.search(r"\{.*\}", txt, re.S)
+        try:
+            d = json.loads(m.group(0)) if m else None
+        except json.JSONDecodeError:
+            d = None
+        if not isinstance(d, dict) or not isinstance(d.get("rule"), str) or not d["rule"].strip():
+            return fallback
+        scope = d.get("scope") if d.get("scope") in ("surface", "project", "all") else "project"
+        return {"rule": d["rule"].strip(), "scope": scope}
+
+    def save_lesson(self, step: str, rule: str, scope: str, surface: str | None = None, setting: dict | None = None):
+        self._check_step(step)
+        fix = self.project.step(step).get("fix") or {}
+        x = self.lessons.add(rule, step, scope, project=self.project.name,  # the store drops it for scope "all"
+                             surface=surface, source=fix.get("text", ""), setting=setting)
+        with self._lock:
+            self.project.step(step)["proposed_lesson"] = None
+            self.project.save()
+        return x
