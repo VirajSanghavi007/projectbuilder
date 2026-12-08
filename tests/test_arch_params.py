@@ -130,3 +130,53 @@ def test_defaults_reproduce_maitri_model(accoreconsole_available, tmp_path):
     m = am.build_model(am.read_layers(dxf), rj, labels=am.read_slab_labels(dxf))
     ref = json.loads((ROOT / "data" / "clean" / "maitri_model.json").read_text())
     assert m == json.loads(json.dumps(m)) and json.loads(json.dumps(m)) == ref
+
+
+def test_blocks_star_explodes_every_block(tmp_path):
+    doc = ezdxf.new()
+    blk = doc.blocks.new("B")
+    for p in _ring():
+        h = blk.add_hatch(dxfattribs={"layer": "W"})
+        h.paths.add_polyline_path(list(p.exterior.coords)[:-1], is_closed=True)
+    doc.modelspace().add_blockref("B", (0, 0))
+    dxf = tmp_path / "b.dxf"
+    doc.saveas(dxf)
+    lm = {"wall": ["W"], "glass": [], "stone": []}
+    assert am.read_layers(dxf, box_=None, layer_map=lm)[am.WALL_LAYER] == []
+    assert len(am.read_layers(dxf, box_=None, layer_map=lm, blocks="*")[am.WALL_LAYER]) == 4
+
+
+def test_wall_from_polyline_ignores_hatches_and_open_polylines(tmp_path):
+    dxf = _dxf(tmp_path)
+    lm = {"wall": ["MyWalls"], "glass": [], "stone": [], "wall_from": "polyline"}
+    assert am.read_layers(dxf, box_=None, layer_map=lm)[am.WALL_LAYER] == []
+    doc = ezdxf.new()
+    msp = doc.modelspace()
+    for p in _ring():
+        msp.add_lwpolyline(list(p.exterior.coords)[:-1], close=False, dxfattribs={"layer": "W"})
+    open_dxf = tmp_path / "open.dxf"
+    doc.saveas(open_dxf)
+    assert am.read_layers(open_dxf, box_=None, layer_map={**lm, "wall": ["W"]})[am.WALL_LAYER] == []
+    assert len(am.read_layers(open_dxf, box_=None, layer_map={**lm, "wall": ["W"], "wall_from": "both"})
+               [am.WALL_LAYER]) == 0
+
+
+def test_eave_param_sets_level_and_lintel_sets_glass_top():
+    rj = {"roofs": [_roof("R1", [(0, 0), (8000, 0), (8000, 5000), (0, 5000)])]}
+    m = am.build_model({am.WALL_LAYER: _ring(0, 0, 8000, 5000)}, rj, params={**P0, "eave": 3200})
+    assert m["levels"]["Roof eave"] == 3200 and m["roofs"][0]["eave_mm"] == 3200
+    m = am.build_model({am.GLASS_LAYER: [box(20000, 0, 23000, 100)]}, {"roofs": []},
+                       params={**P0, "levels": {"Lintel": 2500}})
+    assert [w["top"] for w in m["walls"] if w["kind"] == "glass"] == [2500]
+
+
+def test_drawing_contents_counts_stone():
+    c = am.drawing_contents({am.STONE_LAYER: [box(0, 0, 900, 300), box(0, 1000, 900, 1300)]}, {"roofs": []})
+    assert c["stone"] == 2 and c["has"] == {"roofs": False, "walls": False}
+
+
+def test_auto_origin_floors_and_includes_shifted_roofs():
+    assert am.auto_origin({am.WALL_LAYER: _ring(12789, 6789)}, {"roofs": []}, None) == [12000.0, 6000.0]
+    rj = {"roofs": [_roof("R1", [(0, 0), (1000, 0), (1000, 1000)])]}
+    assert am.auto_origin({am.WALL_LAYER: _ring(12789, 6789)}, rj, (5500, 3500)) == [5000.0, 3000.0]
+    assert am.auto_origin({}, {"roofs": []}, None) == [0.0, 0.0]

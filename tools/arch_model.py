@@ -417,7 +417,9 @@ def build_model(layers: dict[str, list[Polygon]], roofs_json: dict, origin=ORIGI
                       "base": base, "top": top, "attach_roof": under if w["kind"] == "wall" else None,
                       "outside": outside_side(w["start"], w["end"], w["thickness"], fp)})
     floors, slab_polys = [], []
-    if roofs and pieces:      # slabs under each roof (roof outline minus the overhang)
+    # slabs under each roof (roof outline minus the overhang); with no params this is always the
+    # Maitri behaviour, so a default call stays byte-identical even without walls
+    if roofs and (pieces or params is None):
         sources = [("F-" + r["id"], rp.buffer(-FLOOR_INSET_MM, join_style=2)) for r, rp in zip(roofs, roof_polys)]
     elif pieces:              # walls only: one slab per building footprint
         parts = [fp] if fp.geom_type == "Polygon" else list(getattr(fp, "geoms", []))
