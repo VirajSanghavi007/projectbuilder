@@ -191,24 +191,31 @@ class Pipeline:
             res = agent.resume_agent(self.client, system, messages, tools, text, ctx.on_event)
             self._after(step, ctx, system, tools, res)
 
-    def approve(self, step: str) -> Future | None:
+    def approve(self, step: str) -> Future:
+        """Check now, change state on the worker (every state change happens there, so saves never race)."""
         self._check_step(step)
-        with self._lock:
-            if self.project.step(step)["status"] != "at_gate":
-                raise ValueError(f"step {step} can be approved only at_gate, it is "
-                                 f"{self.project.step(step)['status']}")
-            self._status(step, "approved")
+        if self.project.step(step)["status"] != "at_gate":
+            raise ValueError(f"step {step} can be approved only at_gate, it is "
+                             f"{self.project.step(step)['status']}")
+        return self._submit(self._approve, step)
+
+    def _approve(self, step: str) -> None:
+        if self.project.step(step)["status"] != "at_gate":   # a second click queued behind the first
+            return
+        self._status(step, "approved")
         i = STEPS.index(step)
         if i + 1 < len(STEPS):
-            return self.run_step(STEPS[i + 1])
-        return None
+            self._run(STEPS[i + 1])
 
     def rerun(self, step: str) -> Future:
         self._check_step(step)
         if self.project.step(step)["status"] == "running":
             raise ValueError(f"step {step} is running")
+        return self._submit(self._rerun, step)
+
+    def _rerun(self, step: str) -> None:
         self.project.mark_stale_after(step)
-        return self.run_step(step)
+        self._run(step)
 
     # ---------- fix ----------
     def _fix_system(self, step):
@@ -306,7 +313,9 @@ class Pipeline:
         fix = self.project.step(step).get("fix") or {}
         x = self.lessons.add(rule, step, scope, project=self.project.name,  # the store drops it for scope "all"
                              surface=surface, source=fix.get("text", ""), setting=setting)
-        with self._lock:
-            self.project.step(step)["proposed_lesson"] = None
-            self.project.save()
+        self._submit(self._clear_proposal, step)
         return x
+
+    def _clear_proposal(self, step: str) -> None:
+        self.project.step(step)["proposed_lesson"] = None
+        self.project.save()

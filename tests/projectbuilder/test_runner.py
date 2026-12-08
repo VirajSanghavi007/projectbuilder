@@ -167,9 +167,8 @@ def test_approve_only_from_gate_and_starts_next(env):
     with pytest.raises(ValueError, match="at_gate"):
         pipe.approve("drawing")
     pipe.run_step("drawing").result()
-    fut = pipe.approve("drawing")
+    pipe.approve("drawing").result()
     assert st(env, "drawing")["status"] == "approved"
-    fut.result()
     assert st(env, "model")["status"] == "at_gate" and st(env, "model")["summary"] == "two"
     assert "Earlier steps" in client.calls[1]["messages"][0]["content"] and "one" in client.calls[1]["messages"][0]["content"]
 
@@ -180,7 +179,7 @@ def test_approve_last_step_starts_nothing(env):
         project.set_status(s, "approved")
     project.set_status("costing", "at_gate")
     pipe, client = make(env, [])
-    assert pipe.approve("costing") is None
+    pipe.approve("costing").result()
     assert st(env, "costing")["status"] == "approved" and client.calls == []
 
 
@@ -283,6 +282,7 @@ def test_save_lesson_uses_fix_text_as_source(env):
     pipe, _ = make(env, [finish("ok"), msg(text('{"rule": "r", "scope": "project"}'))])
     pipe.fix("drawing", "north is 12 degrees").result()
     x = pipe.save_lesson("drawing", "north is 12 degrees here", "project")
+    pipe._pool.submit(lambda: None).result()
     assert x.source == "north is 12 degrees" and x.project == "p1" and x.step == "drawing"
     assert st(env, "drawing")["proposed_lesson"] is None
     y = pipe.save_lesson("drawing", "general rule", "all")
@@ -407,3 +407,59 @@ def test_jobs_never_overlap(env):
     for f in futs:
         f.result()
     assert peak[0] == 1
+
+
+def _busy(pipe):
+    """Hold the worker; returns the release event. State changes queued behind it must wait."""
+    import threading
+    gate, started = threading.Event(), threading.Event()
+    pipe._submit(lambda step: (started.set(), gate.wait(5)), "drawing")
+    started.wait(5)
+    return gate
+
+
+def test_rerun_changes_state_only_on_the_worker(env):
+    project = env[0]
+    project.set_status("drawing", "at_gate")
+    project.set_status("model", "at_gate")
+    pipe, _ = make(env, [finish("again")])
+    gate = _busy(pipe)
+    fut = pipe.rerun("drawing")
+    assert st(env, "model")["status"] == "at_gate"
+    gate.set()
+    fut.result()
+    assert st(env, "model")["status"] == "stale" and st(env, "drawing")["summary"] == "again"
+
+
+def test_approve_changes_state_only_on_the_worker(env):
+    env[0].set_status("drawing", "at_gate")
+    pipe, _ = make(env, [finish("two")])
+    gate = _busy(pipe)
+    fut = pipe.approve("drawing")
+    assert st(env, "drawing")["status"] == "at_gate"
+    gate.set()
+    fut.result()
+    assert st(env, "drawing")["status"] == "approved" and st(env, "model")["summary"] == "two"
+
+
+def test_double_approve_runs_the_next_step_once(env):
+    env[0].set_status("drawing", "at_gate")
+    pipe, client = make(env, [finish("two"), finish("three")])
+    gate = _busy(pipe)
+    f1, f2 = pipe.approve("drawing"), pipe.approve("drawing")
+    gate.set()
+    f1.result()
+    f2.result()
+    assert len(client.calls) == 1 and st(env, "model")["summary"] == "two"
+
+
+def test_save_lesson_clears_the_proposal_on_the_worker(env):
+    env[0].set_status("drawing", "at_gate")
+    env[0].step("drawing")["proposed_lesson"] = {"rule": "r", "scope": "project"}
+    pipe, _ = make(env, [])
+    gate = _busy(pipe)
+    x = pipe.save_lesson("drawing", "r", "project")
+    assert x.rule == "r" and st(env, "drawing")["proposed_lesson"] is not None
+    gate.set()
+    pipe._pool.submit(lambda: None).result()
+    assert st(env, "drawing")["proposed_lesson"] is None
