@@ -191,6 +191,15 @@ def create_app(root: Path, client_factory, revit_factory, pipeline_factory=Pipel
     if STATIC.is_dir():
         app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
+    @app.middleware("http")
+    async def revalidate_ui(request, call_next):
+        # The page and its scripts are revalidated on every load (ETag makes that cheap), so after an update the
+        # browser never runs an old viewer.js next to a new sunmath.js.
+        response = await call_next(request)
+        if request.url.path == "/" or request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
     # ---------- health ----------
     @app.get("/api/health")
     def health():

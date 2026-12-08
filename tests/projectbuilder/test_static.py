@@ -275,3 +275,25 @@ def test_viewer_draws_compass_labels_and_a_sun_marker():
 def test_fix_result_says_when_a_restart_is_needed():
     js = read("app.js")
     assert "fr.restart" in js and "kept_commit" in js
+
+
+@node
+def test_camera_distance_fits_the_dome_in_a_narrow_view():
+    """The dome (radius 1.5 x size) must fit the narrower of the two field-of-view angles."""
+    import math
+    wide, narrow = run_node("return [m.cameraDistance(20, true, 1.6, 45), m.cameraDistance(20, true, 0.57, 45)];")
+    r = 1.5 * 20
+    half_h = math.radians(45 / 2)
+    half_w = math.atan(math.tan(half_h) * 0.57)
+    assert narrow >= r / math.sin(half_w) and narrow > wide
+    assert wide >= r / math.sin(half_h)
+
+
+def test_static_files_are_revalidated_every_load(tmp_path):
+    """After an update the browser must not run an old viewer.js next to a new sunmath.js (seen in the audit)."""
+    app = server.create_app(tmp_path, client_factory=lambda: None, revit_factory=lambda: None)
+    c = TestClient(app)
+    for name in ("app.js", "viewer.js", "sunmath.js", "style.css"):
+        r = c.get(f"/static/{name}")
+        assert r.status_code == 200 and r.headers["cache-control"] == "no-cache", name
+    assert c.get("/").headers["cache-control"] == "no-cache"

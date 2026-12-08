@@ -108,8 +108,12 @@ export function compassPoints(radius, northDeg = 0) {
     ({ label, pos: sunDirection(az, 0, northDeg).map((v) => v * radius) }));
 }
 
-// Camera distance from the model centre: close for the model alone, outside the dome (radius 1.5 x size)
-// when the sun path is shown, so the whole dome is in view.
-export function cameraDistance(size, withDome) {
-  return withDome ? size * 1.5 * 2.4 : size * 1.4;
+// Camera distance from the model centre: close for the model alone; with the sun path, far enough that the
+// dome (a sphere of radius 1.5 x size) fits the narrower field of view (fovDeg is the vertical angle, aspect
+// is width / height), with 10 % to spare.
+export function cameraDistance(size, withDome, aspect = 1, fovDeg = 45) {
+  if (!withDome) return size * 1.4;
+  const halfV = (fovDeg * RAD) / 2;
+  const halfH = Math.atan(Math.tan(halfV) * aspect);
+  return (size * 1.5 * 1.1) / Math.sin(Math.min(halfV, halfH));
 }

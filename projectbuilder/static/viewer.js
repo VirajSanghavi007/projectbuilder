@@ -170,8 +170,9 @@ export class Viewer {
   // Camera on the usual diagonal, at a distance that shows the model, or the whole dome when there is one.
   frame(withDome) {
     const dir = new THREE.Vector3(1.3, 1.1, 1.5).normalize();
-    this.camera.position.copy(this.center).add(dir.multiplyScalar(cameraDistance(this.size, withDome)));
-    this.camera.far = Math.max(5000, cameraDistance(this.size, true) * 4);
+    const dist = cameraDistance(this.size, withDome, this.camera.aspect, this.camera.fov);
+    this.camera.position.copy(this.center).add(dir.multiplyScalar(dist));
+    this.camera.far = Math.max(5000, dist * 4);
     this.camera.updateProjectionMatrix();
   }
 
