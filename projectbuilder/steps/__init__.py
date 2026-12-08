@@ -46,6 +46,6 @@ def empty_gate(summary: str = "") -> dict:
     return {"summary": summary, "metrics": {}, "images": [], "glb": None, "tables": [], "notes": []}
 
 
-from . import drawing, model  # noqa: E402  (registers after the classes it uses exist)
+from . import bipv, drawing, model  # noqa: E402  (registers after the classes it uses exist)
 
-SPECS: dict[str, StepSpec] = {m.SPEC.name: m.SPEC for m in (drawing, model)}
+SPECS: dict[str, StepSpec] = {m.SPEC.name: m.SPEC for m in (drawing, model, bipv)}
