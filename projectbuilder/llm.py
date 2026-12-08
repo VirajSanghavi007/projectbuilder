@@ -1,0 +1,64 @@
+"""Which LLM runs the agents: provider, pinned models, clients and cost.
+
+Provider: PB_PROVIDER (openai|claude) if set, else OpenAI when OPENAI_API_KEY is present, else Claude when
+ANTHROPIC_API_KEY is present, else OpenAI. Models are pinned here (Viraj's choice, 2026-12-08): step agents
+on GPT-6.2 Sol, the fix agent (script edits) on GPT-6.2 Astra. Keys are only read from the environment by the
+SDKs; nothing here stores or prints them.
+"""
+
+from __future__ import annotations
+
+import os
+from typing import Mapping
+
+PROVIDERS = ("openai", "claude")
+ROLES = ("step", "fix")
+
+OPENAI_STEP_MODEL = "gpt-6.2-sol"
+OPENAI_FIX_MODEL = "gpt-6.2-astra"
+CLAUDE_MODEL = "claude-opus-5-5"
+
+# USD per million tokens: (fresh input, cached input, output). Check https://openai.com/api/pricing and
+# https://www.anthropic.com/pricing before trusting a bill; these are estimates for the usage log.
+PRICES: dict[str, tuple[float, float, float]] = {
+    "gpt-6.2-astra": (8.0, 0.40, 40.0),
+    "gpt-6.2-sol": (2.0, 0.20, 10.0),
+}
+
+
+def provider(env: Mapping[str, str] | None = None) -> str:
+    env = os.environ if env is None else env
+    chosen = (env.get("PB_PROVIDER") or "").strip().lower()
+    if chosen:
+        if chosen not in PROVIDERS:
+            raise ValueError(f"PB_PROVIDER={chosen!r}: use one of {', '.join(PROVIDERS)}")
+        return chosen
+    if env.get("OPENAI_API_KEY"):
+        return "openai"
+    if env.get("ANTHROPIC_API_KEY"):
+        return "claude"
+    return "openai"
+
+
+def model_for(role: str, provider_: str) -> str:
+    if role not in ROLES:
+        raise ValueError(f"role {role!r}: use one of {', '.join(ROLES)}")
+    if provider_ == "claude":
+        return CLAUDE_MODEL
+    return OPENAI_STEP_MODEL if role == "step" else OPENAI_FIX_MODEL
+
+
+def client_for(provider_: str):
+    if provider_ == "openai":
+        import openai
+        return openai.OpenAI()
+    import anthropic
+    return anthropic.Anthropic()
+
+
+def cost_usd(model: str, usage: Mapping[str, float]) -> float | None:
+    p = PRICES.get(model)
+    if p is None:
+        return None
+    fresh = usage.get("input_tokens", 0) + usage.get("cache_creation_input_tokens", 0)
+    return (fresh * p[0] + usage.get("cache_read_input_tokens", 0) * p[1] + usage.get("output_tokens", 0) * p[2]) / 1e6

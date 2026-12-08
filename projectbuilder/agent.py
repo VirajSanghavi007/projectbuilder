@@ -1,7 +1,10 @@
-"""One agent run: a manual tool-use loop on the Claude Messages API.
+"""One agent run: a manual tool-use loop on the Claude Messages API or the OpenAI Responses API.
 
 The step's tools run locally (AutoCAD, Revit, Python tools), so the loop runs here. Two tools are always
 added: finish_step (ends the run) and ask_human (pauses it until the reviewer answers in the page).
+The provider follows the client passed in (projectbuilder.llm builds it). The transcript is always kept in
+Claude's message shape; the OpenAI adapter converts it per call and keeps OpenAI's raw output items
+(reasoning included) under a private key so they are replayed exactly.
 """
 
 from __future__ import annotations
@@ -11,9 +14,13 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 import anthropic
+import openai
 
-MODEL = "claude-opus-5-5"
+from . import llm
+
+MODEL = llm.CLAUDE_MODEL
 MAX_TOKENS = 64000
+RAW = "_openai_output"        # private key: OpenAI output items of an assistant message
 REMINDER = ("You ended your turn without calling a tool. When the step is done call finish_step with a "
             "summary; if you need a decision from the human call ask_human.")
 
@@ -81,33 +88,125 @@ def _call(client, model, system, messages, tools):
         return stream.get_final_message()
 
 
+def _is_openai(client) -> bool:
+    return isinstance(client, openai.OpenAI) or (hasattr(client, "responses") and not hasattr(client, "beta"))
+
+
+def _claude_turn(client, model, system, messages, tools):
+    resp = _call(client, model, system, messages, tools)
+    u = getattr(resp, "usage", None)
+    usage = None if u is None else {k: getattr(u, k, 0) or 0 for k in
+                                    ("input_tokens", "output_tokens", "cache_read_input_tokens",
+                                     "cache_creation_input_tokens")}
+    return [_dump(b) for b in resp.content], resp.stop_reason, usage, None
+
+
+def _openai_input(messages) -> list:
+    items = []
+    for m in messages:
+        c = m["content"]
+        if m["role"] == "assistant":
+            if RAW in m:
+                items.extend(m[RAW])
+                continue
+            for b in c if isinstance(c, list) else [{"type": "text", "text": c}]:
+                if b.get("type") == "text":
+                    items.append({"role": "assistant", "content": b["text"]})
+                elif b.get("type") == "tool_use":
+                    items.append({"type": "function_call", "call_id": b["id"], "name": b["name"],
+                                  "arguments": json.dumps(b["input"])})
+        elif isinstance(c, str):
+            items.append({"role": "user", "content": c})
+        else:
+            for b in c:
+                if b.get("type") == "tool_result":
+                    items.append({"type": "function_call_output", "call_id": b["tool_use_id"],
+                                  "output": b["content"]})
+                elif b.get("type") == "text":
+                    items.append({"role": "user", "content": b["text"]})
+    return items
+
+
+def _openai_turn(client, model, system, messages, tools):
+    resp = client.responses.create(
+        model=model, instructions=system, input=_openai_input(messages), max_output_tokens=MAX_TOKENS,
+        tools=[{"type": "function", "name": t.name, "description": t.description, "parameters": t.input_schema,
+                "strict": True} for t in tools],
+        reasoning={"effort": "high"}, store=False, include=["reasoning.encrypted_content"])
+    raw = [_dump(i) for i in resp.output]
+    content, refused = [], False
+    for i in raw:
+        if i.get("type") == "message":
+            for part in i.get("content", []):
+                if part.get("type") == "output_text":
+                    content.append({"type": "text", "text": part.get("text", "")})
+                elif part.get("type") == "refusal":
+                    refused = True
+                    content.append({"type": "text", "text": part.get("refusal", "")})
+        elif i.get("type") == "function_call":
+            try:
+                args = json.loads(i.get("arguments") or "{}")
+            except json.JSONDecodeError:
+                args = None
+            content.append({"type": "tool_use", "id": i["call_id"], "name": i["name"], "input": args})
+    reason = getattr(getattr(resp, "incomplete_details", None), "reason", None)
+    if refused or reason == "content_filter":
+        stop = "refusal"
+    elif reason == "max_output_tokens":
+        stop = "max_tokens"
+    elif any(b["type"] == "tool_use" for b in content):
+        stop = "tool_use"
+    else:
+        stop = "end_turn"
+    u = getattr(resp, "usage", None)
+    usage = None
+    if u is not None:
+        cached = getattr(getattr(u, "input_tokens_details", None), "cached_tokens", 0) or 0
+        usage = {"input_tokens": (u.input_tokens or 0) - cached, "output_tokens": u.output_tokens or 0,
+                 "cache_read_input_tokens": cached, "cache_creation_input_tokens": 0}
+    return content, stop, usage, raw
+
+
+def _api_failure(e) -> str | None:
+    if isinstance(e, anthropic.AuthenticationError):
+        return "no Claude API credentials: run 'ant auth login' or set ANTHROPIC_API_KEY"
+    if isinstance(e, anthropic.APIConnectionError):
+        return "Claude API not reachable: check the internet connection"
+    if isinstance(e, anthropic.APIStatusError):
+        return f"Claude API error {e.status_code}: {e.message}"
+    if isinstance(e, openai.AuthenticationError):
+        return "OpenAI API key missing or rejected: set OPENAI_API_KEY (user environment variable)"
+    if isinstance(e, openai.APIConnectionError):
+        return "OpenAI API not reachable: check the internet connection"
+    if isinstance(e, openai.APIStatusError):
+        return f"OpenAI API error {e.status_code}: {e.message}"
+    return None
+
+
 def _loop(client, system, messages, tools, on_event, model, max_turns) -> AgentResult:
     all_tools = [t for t in tools if t.name not in ("finish_step", "ask_human")] + [FINISH, ASK]
     by_name = {t.name: t for t in all_tools}
     reminded = False
+    turn = _openai_turn if _is_openai(client) else _claude_turn
     for _ in range(max_turns):
         try:
-            resp = _call(client, model, system, messages, all_tools)
-        except anthropic.AuthenticationError:
-            return AgentResult("failed", "no Claude API credentials: run 'ant auth login' or set ANTHROPIC_API_KEY",
-                               messages=messages)
-        except anthropic.APIConnectionError:
-            return AgentResult("failed", "Claude API not reachable: check the internet connection", messages=messages)
-        except anthropic.APIStatusError as e:
-            return AgentResult("failed", f"Claude API error {e.status_code}: {e.message}", messages=messages)
-        u = getattr(resp, "usage", None)
-        if u is not None:
-            on_event("usage", {k: getattr(u, k, 0) or 0 for k in
-                               ("input_tokens", "output_tokens", "cache_read_input_tokens",
-                                "cache_creation_input_tokens")})
-        content = [_dump(b) for b in resp.content]
+            content, stop, usage, raw = turn(client, model, system, messages, all_tools)
+        except Exception as e:
+            why = _api_failure(e)
+            if why is None:
+                raise
+            return AgentResult("failed", why, messages=messages)
+        if usage is not None:
+            on_event("usage", {**usage, "model": model, "cost_usd": llm.cost_usd(model, usage)})
         messages.append({"role": "assistant", "content": content})
+        if raw is not None:
+            messages[-1][RAW] = raw
         for b in content:
             if b.get("type") == "text" and b.get("text", "").strip():
                 on_event("text", {"text": b["text"]})
-        if resp.stop_reason == "refusal":
+        if stop == "refusal":
             return AgentResult("failed", "the model refused this request", messages=messages)
-        if resp.stop_reason == "max_tokens":
+        if stop == "max_tokens":
             return AgentResult("failed", "the answer hit max_tokens before finishing", messages=messages)
         uses = [b for b in content if b.get("type") == "tool_use"]
         if not uses:
@@ -118,13 +217,13 @@ def _loop(client, system, messages, tools, on_event, model, max_turns) -> AgentR
             continue
         for b in uses:
             if b["name"] == "finish_step":
-                return AgentResult("finished", b["input"].get("summary", ""), messages=messages)
+                return AgentResult("finished", (b["input"] or {}).get("summary", ""), messages=messages)
         for b in uses:
             if b["name"] == "ask_human":
                 # Run every other call now; their results wait in the assistant message (a private key,
                 # stripped before sending) and go back together with the human's answer.
                 messages[-1]["_pending_results"] = [_run_tool(by_name, x, on_event) for x in uses if x is not b]
-                return AgentResult("asked", question=b["input"].get("question", ""), messages=messages)
+                return AgentResult("asked", question=(b["input"] or {}).get("question", ""), messages=messages)
         messages.append({"role": "user", "content": [_run_tool(by_name, b, on_event) for b in uses]})
     return AgentResult("failed", f"stopped after {max_turns} turns without finishing", messages=messages)
 
@@ -135,6 +234,8 @@ def _run_tool(by_name, b, on_event) -> dict:
     try:
         if t is None:
             raise KeyError(f"no tool named {b['name']}")
+        if b["input"] is None:
+            raise ValueError("the tool arguments were not valid JSON; call the tool again")
         out = _result_text(t.fn(b["input"]))
         on_event("tool_result", {"name": b["name"], "result": out[:2000]})
         return {"type": "tool_result", "tool_use_id": b["id"], "content": out}
@@ -144,13 +245,20 @@ def _run_tool(by_name, b, on_event) -> dict:
                 "is_error": True}
 
 
+def _default_model(client) -> str:
+    return llm.OPENAI_STEP_MODEL if _is_openai(client) else MODEL
+
+
 def run_agent(client, system: str, messages: list, tools: list[Tool], on_event: Callable[[str, dict], None],
-              model: str = MODEL, max_turns: int = 40) -> AgentResult:
+              model: str | None = None, max_turns: int = 40) -> AgentResult:
+    model = model or _default_model(client)
     return _loop(client, system, messages, tools, on_event, model, max_turns)
 
 
 def resume_agent(client, system: str, messages: list, tools: list[Tool], answer: str,
-                 on_event: Callable[[str, dict], None], model: str = MODEL, max_turns: int = 40) -> AgentResult:
+                 on_event: Callable[[str, dict], None], model: str | None = None,
+                 max_turns: int = 40) -> AgentResult:
+    model = model or _default_model(client)
     last = messages[-1]["content"] if messages else []
     pending = [b for b in last if isinstance(b, dict) and b.get("type") == "tool_use" and b["name"] == "ask_human"]
     if messages[-1]["role"] != "assistant" or not pending:
