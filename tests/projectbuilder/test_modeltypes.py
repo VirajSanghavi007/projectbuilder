@@ -1,6 +1,6 @@
 """The model-type registry: one module per kind of drawing, found without being listed anywhere.
 
-Today the folder holds one type, walls_roofs. Tests that need a second type install a fake one into the
+Today the folder holds two types, walls_roofs and skylight. Tests that need a second type install a fake one into the
 registry (fake_types) or build a throwaway package in tmp_path."""
 
 import dataclasses
@@ -9,7 +9,7 @@ import textwrap
 import pytest
 
 from projectbuilder import modeltypes as mt
-from projectbuilder.modeltypes import _common, walls_roofs
+from projectbuilder.modeltypes import _common, skylight, walls_roofs
 
 FIELDS = ("name", "title", "params", "merged", "check_param", "detect", "extra_tools", "build", "verify",
           "contents_problems", "gate_view", "scene", "build_revit", "readback_revit", "verify_revit")
@@ -62,15 +62,15 @@ def fake_types(monkeypatch):
 
 # ---------- the real folder ----------
 
-def test_registry_holds_walls_roofs_only_with_every_part():
+def test_registry_holds_both_types_with_every_part():
     types = mt.types()
-    assert set(types) == {"walls_roofs"}
-    t = types["walls_roofs"]
-    assert t is mt.get("walls_roofs") and t.name == "walls_roofs" and t.title
-    for f in FIELDS:
-        assert getattr(t, f) is not None, f
-    for f in FIELDS[4:]:
-        assert callable(getattr(t, f)), f
+    assert set(types) == {"walls_roofs", "skylight"}
+    for name, t in types.items():
+        assert t is mt.get(name) and t.name == name and t.title
+        for f in FIELDS:
+            assert getattr(t, f) is not None, (name, f)
+        for f in FIELDS[4:]:
+            assert callable(getattr(t, f)), (name, f)
 
 
 def test_types_loads_once_and_caches(monkeypatch):
@@ -78,8 +78,8 @@ def test_types_loads_once_and_caches(monkeypatch):
     calls = []
     real = mt.load_types
     monkeypatch.setattr(mt, "load_types", lambda *a: calls.append(1) or real(*a))
-    assert set(mt.types()) == {"walls_roofs"}
-    assert set(mt.types()) == {"walls_roofs"}
+    assert set(mt.types()) == {"walls_roofs", "skylight"}
+    assert set(mt.types()) == {"walls_roofs", "skylight"}
     assert calls == [1]
 
 
@@ -87,7 +87,7 @@ def test_param_keys_are_not_common_keys_and_merged_keys_are_params():
     t = mt.get("walls_roofs")
     assert not set(t.params) & set(mt.COMMON_PARAMS)
     assert set(t.merged) <= set(t.params)
-    assert mt.merged_keys() == {"levels", "slope_down"}
+    assert mt.merged_keys() == {"levels", "slope_down", "sky_levels"}
 
 
 def test_check_param_routes_common_and_type_keys():
@@ -99,7 +99,8 @@ def test_check_param_routes_common_and_type_keys():
     assert "walls_roofs" in mt.check_param("model_type", "curved_skylight")     # dropped type is refused
     assert mt.check_param("north_deg", 12.5) is None
     assert mt.check_param("no_such_key", 1) == "unknown key"
-    assert mt.check_param("plan_box", [0, 0, 1, 1]) == "unknown key"             # no skylight keys left
+    assert mt.check_param("plan_box", [0, 0, 1, 1]) is None                       # a skylight key
+    assert mt.check_param("glass_layers", "GLASS") == "must be a non-empty list of layer names"
 
 
 @pytest.mark.parametrize("key,good,bad", [
@@ -119,7 +120,8 @@ def test_common_param_checks(key, good, bad):
 
 def test_param_schema_lists_common_and_type_keys_with_owner():
     schema = mt.param_schema()
-    assert set(schema) == set(mt.COMMON_PARAMS) | set(walls_roofs.PARAMS)
+    assert set(schema) == set(mt.COMMON_PARAMS) | set(walls_roofs.PARAMS) | set(skylight.PARAMS)
+    assert schema["glass_layers"].endswith("(skylight only)")
     assert schema["layer_map"].endswith("(walls_roofs only)") and "walls_roofs" not in schema["north_deg"]
 
 
@@ -129,14 +131,15 @@ def test_for_model_defaults_to_walls_roofs_and_refuses_unknown():
     assert mt.for_model({"type": "walls_roofs"}).name == "walls_roofs"
     with pytest.raises(ValueError, match="igloo"):
         mt.for_model({"type": "igloo"})
-    with pytest.raises(ValueError, match="known: \\['walls_roofs'\\]"):
+    with pytest.raises(ValueError, match="known: \\['skylight', 'walls_roofs'\\]"):
         mt.get("igloo")
 
 
 def test_detect_ranks_the_sample_roof_as_walls_roofs():
-    [r] = mt.detect_all(SAMPLE_ROOF_LAYERS)
+    r, other = mt.detect_all(SAMPLE_ROOF_LAYERS)
     assert r == {"type": "walls_roofs", "title": walls_roofs.TYPE.title, "score": 1.0,
                  "why": r["why"]} and len(r["why"]) == 4
+    assert other["type"] == "skylight" and other["score"] == 0.0
 
 
 def test_choose_takes_the_param_else_detect_else_walls_roofs():

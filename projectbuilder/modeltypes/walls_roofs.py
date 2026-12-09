@@ -124,7 +124,7 @@ def clean_roofs(ctx, _=None) -> dict:
     out = {"roofs": [{k: r[k] for k in ("id", "pitch_deg", "plan_area_m2", "preference", "notes")}
                      for r in summary["roofs"]]}
     try:     # the cleaned DXF is only a picture for people; clean_roof's purge can leave a dimstyle broken
-        doc.saveas(drawing_dir(ctx) / "roofs_clean.dxf")
+        clean_roof.save_dxf(doc, drawing_dir(ctx) / "roofs_clean.dxf")
     except Exception as e:
         out["warning"] = f"roofs_clean.dxf not written ({type(e).__name__}: {e}); roofs.json is complete"
     return out

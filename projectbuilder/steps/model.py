@@ -37,6 +37,14 @@ def _model(ctx: StepContext) -> dict:
     return _read_json(p)
 
 
+def has_revit_build(ctx: StepContext) -> bool:
+    """False when the project's model type makes no Revit model (skylight): only the exports are checked."""
+    try:
+        return modeltypes.for_model(_model(ctx)).extra.get("revit", True)
+    except FileNotFoundError:
+        return True
+
+
 def failed_steps(build: dict) -> list[dict]:
     from projectbuilder.modeltypes._common import failed_steps as fs
     return fs(build)
@@ -98,7 +106,7 @@ def check(ctx: StepContext) -> list[str]:
         problems.append("model.glb missing: run export_3d")
     elif _older(d / "model.glb", upstream):
         problems.append("model.glb is older than drawing/model.json: run export_3d again")
-    if ctx.revit is None:
+    if ctx.revit is None or not has_revit_build(ctx):
         return problems
     problems += error_report(d)[0]
     if not (d / "model.rvt").is_file():
@@ -131,7 +139,9 @@ def gate(ctx: StepContext) -> dict:
                         "rows": [[p] for p in rep["problems"]]}]
         g["notes"] += rep["notes"]
     g["notes"] += error_report(d)[1]
-    if ctx.revit is None:
+    if not has_revit_build(ctx):
+        g["notes"].append(modeltypes.for_model(_model(ctx)).extra.get("revit_note", NO_REVIT))
+    elif ctx.revit is None:
         g["notes"].append(NO_REVIT)
     g["notes"] += [f"export: {STEP}/{n}" for n in ("model.glb", "model.obj", "model.dae") if (d / n).is_file()]
     return g

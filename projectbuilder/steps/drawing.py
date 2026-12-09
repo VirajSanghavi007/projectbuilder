@@ -164,7 +164,7 @@ def tools(ctx: StepContext) -> list[Tool]:
         t("dwg_to_dxf", "Convert the project's DWG to drawing/drawing.dxf (AutoCAD). Call first.", dwg_to_dxf),
         t("list_layers", "Every layer with entity, closed-polyline and hatch counts and three sample texts.",
           list_layers),
-        t("detect_model_type", "Rank the model types (walls_roofs today) for this drawing, with "
+        t("detect_model_type", "Rank the model types (walls_roofs, skylight) for this drawing, with "
           "reasons and each type's parameter keys. Set model_type with set_params.", detect_model_type),
         t("read_labels", "Level labels (TOC, B.O. SLAB, Roof angle), SLAB LVL labels with positions, and the "
           "roof notes.", read_labels),

@@ -275,6 +275,34 @@ def note_frames(msp, notes: list[Note], skip_layers=ROOF_LAYERS) -> list:
     return frames
 
 
+ARROW_SLOTS = ("dimblk", "dimblk1", "dimblk2", "dimldrblk")
+
+
+def repair_arrow_blocks(doc) -> list[str]:
+    """Define every arrowhead block a dimension style names but the drawing lacks (AutoCAD builds them on the fly;
+    ezdxf will not write the file without them: Block "_OBLIQUE" does not exist). Returns the names it added."""
+    from ezdxf.render.arrows import ARROWS
+    added: list[str] = []
+    for style in doc.dimstyles:
+        for slot in ARROW_SLOTS:
+            name = style.dxf.get(slot, "")
+            if not name or name in doc.blocks or name in added:
+                continue
+            if ARROWS.is_acad_arrow(ARROWS.arrow_name(name)):     # ezdxf names "_OBLIQUE" as "OBLIQUE"
+                ARROWS.create_block(doc.blocks, ARROWS.arrow_name(name))
+            else:
+                doc.blocks.new(name)       # a custom arrow the drawing no longer defines: an empty stand-in
+            added.append(name)
+    return added
+
+
+def save_dxf(doc, path) -> Path:
+    """doc.saveas after repair_arrow_blocks, so a dimension style cannot stop the save."""
+    repair_arrow_blocks(doc)
+    doc.saveas(path)
+    return Path(path)
+
+
 def inserted_block_names(doc) -> set[str]:
     """Every block placed by an INSERT anywhere (model space or inside other blocks)."""
     names = {e.dxf.name for e in doc.modelspace().query("INSERT")}
@@ -474,7 +502,7 @@ def run(src: Path, out_dxf: Path, json_path: Path | None = None, dwg: Path | Non
         dxf_in = dwg_to_dxf(src, Path(td) / "in.dxf") if src.suffix.lower() == ".dwg" else src
         doc = ezdxf.readfile(dxf_in)
     roofs = clean(doc, north_deg)
-    doc.saveas(out_dxf)
+    save_dxf(doc, out_dxf)
     summary = roofs_summary(roofs, north_deg)
     if json_path:
         Path(json_path).write_text(json.dumps(summary, indent=2), encoding="utf-8")

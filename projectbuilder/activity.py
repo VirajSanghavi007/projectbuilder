@@ -22,6 +22,7 @@ TOOL_LABELS = {
     "render_plan": "drawing the plan picture",
     "verify_drawing": "checking the cleaned drawing",
     "roof_offset_fit": "fitting the roof outline",
+    "skylight_scan": "finding the skylight's plan and section",
     "build_model": "building the 3D model",
     "build_revit": "building the Revit model",
     "apply_revit": "applying changes in Revit",
