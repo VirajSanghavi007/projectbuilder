@@ -32,16 +32,23 @@ resumes at the step it was on (a step that was running is shown as failed with "
 
 Generation is unshaded in this version; the gate says so.
 
-## Drawing types
+## Drawing types: General, then Specialised
 
-Step 1 picks a **model type** for the drawing (the `model_type` parameter if set, else the best `detect` score
-on the drawing's layers, else `walls_roofs`) and writes it into `model.json`; step 2 builds Revit and the glb,
-obj and dae through the same type. Each type is one module in `projectbuilder/modeltypes/` that defines
-`TYPE = ModelType(...)`: a `detect` function (how well the drawing looks like this type), its parameters and
-their checks, the step 1 builder, verify and gate view, the 3D scene, and the Revit build, readback and verify.
+Every drawing goes through one **General engine** (`projectbuilder/general/`): it reads every outline per layer,
+gives each layer a role (`layer_roles`, else known layer names; a name only suggests a role), and models walls,
+glass and stone (wall pieces, as for Maitri), pitched roofs, slabs and **solids** (any closed outline pushed up from
+a base to a top, holes kept; heights from `layer_heights`, a section beside the plan, the LEVEL labels, or 3000 mm).
 
-Today there is one type, `walls_roofs` (houses like Maitri: walls, glass, stone, slabs and pitched roofs). A
-new kind of drawing means adding one module to that folder: nothing else lists the types.
+What General cannot draw goes to a **Specialised module** (`projectbuilder/special/`, one file each defining
+`SPECIAL = Special(...)`). A module *claims* outlines in the raw drawing; General leaves them out and the module
+adds its part to the same `model.json` (`model["special"][name]`). Today there is one, `dome_glazing` (the Yugee
+dome: glass on a curved surface; its curb is plain walls). Step 2 builds walls, slabs and roofs as Revit
+elements and every solid and special part as a DirectShape, and exports everything as glb, obj and dae.
+
+New drawings: layers nobody gave a role show at the step 1 gate as **leftovers**. If they are a common shape,
+give them a role. If General cannot draw them, a new Specialised module is written from `special/_template.py`
+(the fix agent can do it; it stays only if the whole test suite passes). A module used by 2 or more projects is
+shown at the gate as a candidate to move into General.
 
 ## Batches: several drawings at once
 

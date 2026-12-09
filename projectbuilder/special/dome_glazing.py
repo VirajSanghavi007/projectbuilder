@@ -325,7 +325,7 @@ def make_model(raw: dict, params: dict) -> tuple[dict, dict]:
     v = find_views(raw["glass_polys"], params.get("plan_box"), params.get("section_box"))
     panes = pane_polygons(v["plan"])
     if not panes:
-        raise ValueError("no glass panes found: check glass_layers and plan_box (skylight_scan lists the views)")
+        raise ValueError("no glass panes found: check glass_layers and plan_box (list_specials says what was found)")
     from shapely.ops import unary_union
     pb = unary_union(panes).bounds
     centre = [round((pb[0] + pb[2]) / 2, 1), round((pb[1] + pb[3]) / 2, 1)]
@@ -438,13 +438,10 @@ def check_model(model: dict, raw: dict, params: dict) -> dict:
         ps = [p for _, p in s["profile"]]
         if any(b > a + 1e-9 for a, b in zip(ps, ps[1:])):
             problems.append("the dome profile rises again towards the edge")
-    bad = bad_dimensions(raw["dimensions"])
-    if bad:
-        problems.append(f"{len(bad)} dimensions show a number that is not the drawn length")
     if ocu:
         notes.append(f"round opening of radius {ocu['radius']:.0f} mm at the centre is left open (no glass)")
     notes += model_notes(model)
-    return {"dimensions": len(raw["dimensions"]), "bad_dimensions": bad, "glass_overlap_pct": pct,
+    return {"glass_overlap_pct": pct,
             "problems": problems, "notes": notes}
 
 

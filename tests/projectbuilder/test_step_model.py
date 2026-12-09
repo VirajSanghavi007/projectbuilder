@@ -121,7 +121,7 @@ def test_readback_reads_the_step_rvt(tmp_path):
     name, g, res = rv.calls[1]
     d = ctx.project.step_dir("model")
     assert name == "maitri_readback.py" and g == {"RVT": str(d / "model.rvt"), "OUT": str(d / "readback.json")}
-    assert out == {"walls": 1, "floors": 1, "roofs": 1, "linked": True}
+    assert out == {"walls": 1, "floors": 1, "roofs": 1, "shapes": 0, "linked": True}
 
 
 def test_readback_before_build_raises(tmp_path):

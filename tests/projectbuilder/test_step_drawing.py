@@ -48,8 +48,8 @@ LM = {"layer_map": {"wall": ["W"], "glass": [], "stone": []}}
 def test_spec_registered_with_all_tools(tmp_path):
     ctx = _ctx(tmp_path)
     assert SPECS["drawing"].name == "drawing" and SPECS["drawing"].title
-    assert set(_tools(ctx)) == {"dwg_to_dxf", "list_layers", "detect_model_type", "read_labels", "set_params",
-                                "clean_roofs", "roof_offset_fit", "skylight_scan", "build_model", "verify_drawing",
+    assert set(_tools(ctx)) == {"dwg_to_dxf", "list_layers", "list_specials", "read_labels", "set_params",
+                                "clean_roofs", "roof_offset_fit", "build_model", "verify_drawing",
                                 "render_plan"}
 
 
@@ -98,7 +98,7 @@ def test_build_model_tool_writes_model_and_reports_has(tmp_path):
     t["set_params"].fn({"params_json": json.dumps(LM)})
     assert Path(t["dwg_to_dxf"].fn({})["dxf"]).is_file()
     out = t["build_model"].fn({})
-    assert out["has"] == {"roofs": False, "walls": True} and out["walls"] == 4
+    assert out["has"] == {"roofs": False, "walls": True, "solids": False} and out["walls"] == 4
     m = json.loads((ctx.project.step_dir("drawing") / "model.json").read_text())
     assert len(m["walls"]) == 4 and m["roofs"] == [] and len(m["floors"]) == 1
     assert m["origin_in_drawing"] == [0.0, 0.0]
@@ -114,7 +114,7 @@ def test_build_model_with_roofs_reports_roofs_without_drain(tmp_path):
     r2 = {"id": "R2", "pitch_deg": 8.0, "outline_mm": [[0, 9000], [1000, 9000], [1000, 9900]]}
     (ctx.project.step_dir("drawing") / "roofs.json").write_text(json.dumps({"roofs": [roof, r2]}))
     out = t["build_model"].fn({})
-    assert out["has"] == {"roofs": True, "walls": True} and out["roofs_modelled"] == ["R1"]
+    assert out["has"] == {"roofs": True, "walls": True, "solids": False} and out["roofs_modelled"] == ["R1"]
     assert out["roofs_without_drain"] == ["R2"]
     fits = t["roof_offset_fit"].fn({})
     assert fits[0]["offset"] == [0, 0] and fits[0]["cover"] > 0.9
@@ -127,9 +127,9 @@ def test_roof_offset_fit_refines_past_the_box_candidates(tmp_path, monkeypatch):
     t["dwg_to_dxf"].fn({})
     stray = [box(-9000, -5000, -8800, -4800), box(13000, 9000, 13200, 9200)]   # box-centre candidate is 900 mm off
     import arch_model as am
-    real = am.read_layers
-    monkeypatch.setattr(am, "read_layers", lambda *a, **k: {**real(*a, **k),
-                                                             am.STONE_LAYER: stray})
+    from projectbuilder.general import elements
+    real = elements.arch_layers
+    monkeypatch.setattr(elements, "arch_layers", lambda *a, **k: ({**real(*a, **k)[0], am.STONE_LAYER: stray}, []))
     roof = {"id": "R1", "pitch_deg": 8.0, "outline_mm": [[50000, 0], [56000, 0], [56000, 4000], [50000, 4000]]}
     (ctx.project.step_dir("drawing") / "roofs.json").write_text(json.dumps({"roofs": [roof]}))
     fits = t["roof_offset_fit"].fn({})
@@ -147,7 +147,7 @@ def test_check_flags_empty_drawing(tmp_path):
     t["dwg_to_dxf"].fn({})
     t["build_model"].fn({})
     probs = spec.check(ctx)
-    assert any("no roofs and no walls" in p for p in probs)
+    assert any("the drawing gave nothing to model" in p for p in probs)
     assert any("verify_drawing" in p for p in probs)
 
 
@@ -243,7 +243,7 @@ def test_drawing_tools_on_maitri_dwg(accoreconsole_available, tmp_path):
     t["set_params"].fn({"params_json": json.dumps({"roof_offset": fits[0]["offset"]})})
     out = t["build_model"].fn({})
     assert out["roofs"] >= 4 and len(out["roofs_modelled"]) == 4 and out["walls_modelled"] == 96
-    assert out["has"] == {"roofs": True, "walls": True}
+    assert out["has"] == {"roofs": True, "walls": True, "solids": False}
     rep = t["verify_drawing"].fn({})
     assert rep["walls"]["overlap_pct"] > 95
 
@@ -263,7 +263,7 @@ def test_levels_and_slope_add_up_across_calls(tmp_path):
     t.fn({"params_json": json.dumps({"levels": {"Lintel": 2700}, "slope_down": {"R2": "N"}, "roof_layers": ["B"]})})
     p = ctx.project.params
     assert p["levels"] == {"Slab top": 300, "Lintel": 2700} and p["slope_down"] == {"R1": "S", "R2": "N"}
-    assert p["roof_layers"] == ["B"]
+    assert p["layer_roles"] == {"B": "roof"} and "roof_layers" not in p
 
 
 def _with_glass_and_open_line(path: Path):
@@ -347,7 +347,7 @@ def test_build_model_writes_the_read_plan_and_the_gate_shows_it_first(tmp_path):
     t["dwg_to_dxf"].fn({})
     rep = t["build_model"].fn({})
     d = ctx.project.root / "drawing"
-    assert rep["read_plan"] == "drawing/read.png" and (d / "read.png").stat().st_size > 5000
+    assert rep["read_plans"] == ["drawing/read.png"] and (d / "read.png").stat().st_size > 5000
     assert SPECS["drawing"].gate(ctx)["images"] == ["drawing/read.png"]
     t["render_plan"].fn({})
     assert SPECS["drawing"].gate(ctx)["images"] == ["drawing/read.png", "drawing/plan.png"]

@@ -1,4 +1,4 @@
-"""Helpers shared by the model types: the step folders and JSON files."""
+"""Step folders and JSON files shared by the engine and the steps."""
 
 from __future__ import annotations
 

@@ -1,10 +1,10 @@
 """Step 2: the 3D model.
 
-Revit build from step 1's model.json, readback of the saved .rvt and the readback compared with the model, each
-done by the model's type (projectbuilder/modeltypes: walls_roofs runs dynamo/maitri_revit.py and
-maitri_readback.py and verify_maitri.check_revit), and the same model exported as .glb / .obj / .dae (export3d,
-from the type's scene). Outputs go in projects/<name>/model/. Without Revit
-(ctx.revit is None) only the exports are made and the gate says so.
+Revit build from step 1's model.json, readback of the saved .rvt and the readback compared with the model, all
+through the General engine (general/engine.py: dynamo/maitri_revit.py builds walls, slabs and roofs and makes every
+solid and Specialised part a DirectShape; maitri_readback.py; verify_maitri.check_revit), and the same model
+exported as .glb / .obj / .dae (export3d). Outputs go in projects/<name>/model/. Without Revit (ctx.revit is None)
+only the exports are made and the gate says so.
 """
 
 from __future__ import annotations
@@ -12,8 +12,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from projectbuilder import modeltypes
 from projectbuilder.agent import Tool, obj_schema
+from projectbuilder.general import engine
 from projectbuilder.revit_job import error_report
 
 from . import StepContext, StepSpec, empty_gate
@@ -37,31 +37,26 @@ def _model(ctx: StepContext) -> dict:
     return _read_json(p)
 
 
-def has_revit_build(ctx: StepContext) -> bool:
-    """False when the project's model type makes no Revit model (skylight): only the exports are checked."""
-    try:
-        return modeltypes.for_model(_model(ctx)).extra.get("revit", True)
-    except FileNotFoundError:
-        return True
-
-
 def failed_steps(build: dict) -> list[dict]:
-    from projectbuilder.modeltypes._common import failed_steps as fs
+    from projectbuilder.general.files import failed_steps as fs
     return fs(build)
 
 
-# ---------- tools: each runs the model type's own code (walls_roofs: maitri_revit.py, ...) ----------
+# ---------- tools ----------
 
 def build_revit(ctx: StepContext, _=None) -> dict:
-    return modeltypes.for_model(_model(ctx)).build_revit(ctx, _dir(ctx))
+    _model(ctx)
+    return engine.build_revit(ctx, _dir(ctx))
 
 
 def readback_revit(ctx: StepContext, _=None) -> dict:
-    return modeltypes.for_model(_model(ctx)).readback_revit(ctx, _dir(ctx))
+    _model(ctx)
+    return engine.readback_revit(ctx, _dir(ctx))
 
 
 def verify_revit(ctx: StepContext, _=None) -> dict:
-    return modeltypes.for_model(_model(ctx)).verify_revit(ctx, _dir(ctx))
+    _model(ctx)
+    return engine.verify_revit(ctx, _dir(ctx))
 
 
 def export_3d(ctx: StepContext, _=None) -> dict:
@@ -79,10 +74,10 @@ def tools(ctx: StepContext) -> list[Tool]:
     return [
         t("build_revit", "Build model/model.rvt in Revit from step 1's model.json (2 to 5 minutes). Returns "
           "the Revit steps that failed, with their error.", build_revit),
-        t("readback_revit", "Read the model's elements back out of model.rvt (walls_roofs: walls, floors, roofs "
-          "and the DWG link).", readback_revit),
-        t("verify_revit", "Compare the readback with model.json (walls_roofs: wall ends, widths, heights, slabs, "
-          "roofs, link).", verify_revit),
+        t("readback_revit", "Read the model's elements back out of model.rvt (walls, floors, roofs, shapes and "
+          "the DWG link).", readback_revit),
+        t("verify_revit", "Compare the readback with model.json (wall ends, widths, heights, slabs, roofs, "
+          "shapes, link).", verify_revit),
         t("export_3d", "Write model.glb (viewer, Blender), model.obj and model.dae (SketchUp).", export_3d),
     ]
 
@@ -106,7 +101,7 @@ def check(ctx: StepContext) -> list[str]:
         problems.append("model.glb missing: run export_3d")
     elif _older(d / "model.glb", upstream):
         problems.append("model.glb is older than drawing/model.json: run export_3d again")
-    if ctx.revit is None or not has_revit_build(ctx):
+    if ctx.revit is None:
         return problems
     problems += error_report(d)[0]
     if not (d / "model.rvt").is_file():
@@ -139,9 +134,7 @@ def gate(ctx: StepContext) -> dict:
                         "rows": [[p] for p in rep["problems"]]}]
         g["notes"] += rep["notes"]
     g["notes"] += error_report(d)[1]
-    if not has_revit_build(ctx):
-        g["notes"].append(modeltypes.for_model(_model(ctx)).extra.get("revit_note", NO_REVIT))
-    elif ctx.revit is None:
+    if ctx.revit is None:
         g["notes"].append(NO_REVIT)
     g["notes"] += [f"export: {STEP}/{n}" for n in ("model.glb", "model.obj", "model.dae") if (d / n).is_file()]
     return g

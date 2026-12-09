@@ -7,8 +7,8 @@ Each public module in this folder defines SPECIAL, a Special named like the modu
      outline ids it will model itself, with why, or None. params["specials"], when set, limits which modules run.
   3. General builds again without the claimed outlines.
   4. Each claiming module's build(raw, model, claim, params) returns its part: a dict kept in model["special"][name].
-     A part may carry "walls" (plain walls, appended to model["walls"] so Revit and the scene make them like any
-     other) and "origin_in_drawing" (taken as the model's origin when General found nothing of its own).
+     A part may carry "walls" (plain walls, appended to model["walls"] with "special": name, so Revit and the
+     scene make them like any other) and "origin_in_drawing" (taken as the model's origin when General found nothing of its own).
 
 A module that raises is dropped with a note; General's model still saves. New modules start from _template.py
 (the fix agent copies it for leftovers no module claims); a module used by PROMOTE_AT or more projects is shown as a
@@ -136,7 +136,7 @@ def apply(raw: dict, params: dict, general_build: Callable[[set], tuple]) -> tup
             notes.append(f"special {name} failed to build ({traceback.format_exc(limit=1).strip().splitlines()[-1]}); "
                          "its outlines are not modelled")
             continue
-        walls = part.pop("walls", [])
+        walls = [{**w, "special": name} for w in part.pop("walls", [])]
         origin = part.pop("origin_in_drawing", None)
         if empty and origin is not None and not model["walls"]:
             model["origin_in_drawing"] = list(origin)

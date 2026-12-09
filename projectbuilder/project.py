@@ -134,6 +134,11 @@ class Project:
         state = json.loads((root / "state.json").read_text(encoding="utf-8"))
         p = cls(root, state)
         changed = False
+        from projectbuilder.general.engine import translate_params    # params from before the General engine
+        new = translate_params(state.get("params") or {})
+        if new != state.get("params"):
+            state["params"] = new
+            changed = True
         for s in STEPS:
             st = state["steps"].setdefault(s, _empty_step())
             if st["status"] == "running":

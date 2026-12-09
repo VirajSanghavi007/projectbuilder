@@ -1,10 +1,12 @@
 """Step 1: read and clean the drawing.
 
-DWG -> DXF, layers and labels listed, the model type chosen (projectbuilder/modeltypes: walls_roofs for houses
-today), project parameters set (validated by the type that owns each key), and the type's builder
-writes model.json, contents.json and the read plan (read.png); its verify checks the model against the drawing,
-and the drawing itself is rendered to plan.png. Every output goes in projects/<name>/drawing/. The agent never
-writes geometry: it only picks parameters, and set_params rejects anything a type does not accept.
+DWG -> DXF, layers (with the role each has and the role its name suggests) and labels listed, project parameters
+set (validated by General or the Specialised module that owns each key), and the General engine
+(projectbuilder/general/engine.py) writes model.json, contents.json and the read plans: General models every
+common shape, Specialised modules (projectbuilder/special) add what it cannot draw. verify checks the model
+against the drawing, and the drawing itself is rendered to plan.png. Every output goes in
+projects/<name>/drawing/. The agent never writes geometry: it only picks parameters, and set_params rejects
+anything the engine does not accept.
 """
 
 from __future__ import annotations
@@ -13,9 +15,9 @@ import json
 import shutil
 from pathlib import Path
 
-from projectbuilder import modeltypes
 from projectbuilder.agent import Tool, obj_schema
-from projectbuilder.modeltypes._common import MAX_LIST, read_json, texts, write_json
+from projectbuilder.general import engine, roles
+from projectbuilder.general.files import MAX_LIST, read_json, texts, write_json
 
 from . import StepContext, StepSpec, empty_gate
 
@@ -25,11 +27,11 @@ STEP = "drawing"
 # ---------- params ----------
 
 def validate_params(raw: dict) -> tuple[dict, dict]:
-    """(good, rejected {key: reason}). Keys are step 1's own (model_type, north_deg, site, components) and those
-    of every model type, each checked by the type that owns it."""
+    """(good, rejected {key: reason}). Keys are General's and every Specialised module's, each checked by its
+    owner; keys from before the General engine (model_type, layer_map, roof_layers) are accepted and translated."""
     good, bad = {}, {}
     for k, v in raw.items():
-        why = modeltypes.check_param(k, v)
+        why = engine.check_param(k, v)
         if why is None:
             good[k] = v
         else:
@@ -50,11 +52,6 @@ def _dxf(ctx: StepContext) -> Path:
     return p
 
 
-def model_type(ctx: StepContext):
-    """The project's model_type param, else the best detect score on the saved layer list, else walls_roofs."""
-    return modeltypes.choose(ctx.project.params, read_json(_dir(ctx) / "layers.json"))
-
-
 # ---------- tools ----------
 
 def dwg_to_dxf(ctx: StepContext, _=None) -> dict:
@@ -69,7 +66,7 @@ def dwg_to_dxf(ctx: StepContext, _=None) -> dict:
 
 
 def list_layers(ctx: StepContext, _=None) -> list[dict]:
-    """Every layer's counts; also saved as layers.json for detect_model_type."""
+    """Every layer's counts, its role now and the role its name suggests; also saved as layers.json."""
     import arch_model as am
     import ezdxf
     doc = ezdxf.readfile(str(_dxf(ctx)))
@@ -87,19 +84,13 @@ def list_layers(ctx: StepContext, _=None) -> list[dict]:
             txt = " ".join(texts([e])[0].split())[:80]
             if txt and txt not in r["sample_texts"]:
                 r["sample_texts"].append(txt)
+    role_of = roles.layer_roles(rows, ctx.project.params)
+    for r in rows.values():
+        r["role"] = role_of[r["layer"]]
+        r["suggest"] = roles.suggest(r["layer"])
     out = sorted(rows.values(), key=lambda r: (-r["entities"], r["layer"]))
     write_json(_dir(ctx) / "layers.json", out)
     return out
-
-
-def detect_model_type(ctx: StepContext, _=None) -> dict:
-    """Each model type's score for this drawing (from list_layers), best first, and the one build_model uses."""
-    rows = read_json(_dir(ctx) / "layers.json")
-    if rows is None:
-        rows = list_layers(ctx)
-    return {"ranked": modeltypes.detect_all(rows), "chosen": model_type(ctx).name,
-            "set": ctx.project.params.get("model_type"),
-            "params": {t: sorted(modeltypes.get(t).params) for t in modeltypes.types()}}
 
 
 def read_labels(ctx: StepContext, _=None) -> dict:
@@ -128,22 +119,23 @@ def set_params(ctx: StepContext, inp: dict) -> dict:
         return {"accepted": [], "rejected": {"params_json": "must be a JSON object"}}
     good, bad = validate_params(raw)
     p = ctx.project.params
-    merged = modeltypes.merged_keys()
+    merged = engine.merged_keys()
     for k, v in good.items():
         p[k] = {**(p.get(k) or {}), **v} if k in merged else v
+    ctx.project.state["params"] = p = engine.translate_params(p)
     ctx.project.save()
     return {"accepted": sorted(good), "rejected": bad, "params": p}
 
 
 def build_model(ctx: StepContext, _=None) -> dict:
-    return model_type(ctx).build(ctx)
+    return engine.build(ctx)
 
 
 def verify_drawing(ctx: StepContext, _=None) -> dict:
     model = read_json(_dir(ctx) / "model.json")
     if model is None:
         raise FileNotFoundError("no model.json yet: call build_model first")
-    return modeltypes.for_model(model).verify(ctx)
+    return engine.verify(ctx)
 
 
 def render_plan(ctx: StepContext, _=None) -> dict:
@@ -162,23 +154,22 @@ def tools(ctx: StepContext) -> list[Tool]:
 
     core = [
         t("dwg_to_dxf", "Convert the project's DWG to drawing/drawing.dxf (AutoCAD). Call first.", dwg_to_dxf),
-        t("list_layers", "Every layer with entity, closed-polyline and hatch counts and three sample texts.",
-          list_layers),
-        t("detect_model_type", "Rank the model types (walls_roofs, skylight) for this drawing, with "
-          "reasons and each type's parameter keys. Set model_type with set_params.", detect_model_type),
+        t("list_layers", "Every layer with entity, closed-polyline and hatch counts, three sample texts, its "
+          "role now (layer_roles) and the role its name suggests.", list_layers),
         t("read_labels", "Level labels (TOC, B.O. SLAB, Roof angle), SLAB LVL labels with positions, and the "
           "roof notes.", read_labels),
-        t("set_params", "Set project parameters from a JSON object. Keys: " + json.dumps(modeltypes.param_schema())
-          + ". " + ", ".join(sorted(modeltypes.merged_keys())) + " add to what is set. Returns the rejected keys "
+        t("set_params", "Set project parameters from a JSON object. Keys: " + json.dumps(engine.param_schema())
+          + ". " + ", ".join(sorted(engine.merged_keys())) + " add to what is set. Returns the rejected keys "
           "with reasons.", set_params, obj_schema(params_json={"type": "string"})),
-        t("build_model", "Build the model of the chosen model type from the drawing with the current params and "
-          "write model.json and the read plan. Reports what the drawing has and what is still missing.",
-          build_model),
-        t("verify_drawing", "Check the model against the drawing (the model type's own checks).", verify_drawing),
+        t("build_model", "Build the model with the General engine and the Specialised modules that claim "
+          "something, with the current params; write model.json and the read plans. Reports what the drawing has, "
+          "what is still missing, and the leftover layers no role names.", build_model),
+        t("verify_drawing", "Check the model against the drawing (General's checks and each Specialised "
+          "module's).", verify_drawing),
         t("render_plan", "Render the drawing (ground_box if set) to drawing/plan.png for the reviewer.",
           render_plan),
     ]
-    return core + [x for mt in modeltypes.types().values() for x in mt.extra_tools(ctx)]
+    return core + engine.extra_tools(ctx)
 
 
 # ---------- check and gate ----------
@@ -189,7 +180,7 @@ def check(ctx: StepContext) -> list[str]:
     model = read_json(d / "model.json")
     if model is None or contents is None:
         return ["model.json missing: run build_model"]
-    problems = list(modeltypes.for_model(model).contents_problems(contents))
+    problems = list(engine.contents_problems(contents))
     verify = read_json(d / "verify.json")
     if verify is None:
         problems.append("verify_drawing has not run")
@@ -201,8 +192,10 @@ def check(ctx: StepContext) -> list[str]:
 
 
 def gate_images(d: Path) -> list[str]:
-    """What was read (read.png) first, shown in the centre; the drawing itself (plan.png) after it."""
-    return [f"{STEP}/{n}" for n in ("read.png", "plan.png") if (d / n).is_file()]
+    """What was read first (General's read.png, then each Specialised module's read_<module>.png), shown in the
+    centre; the drawing itself (plan.png) after them."""
+    names = ["read.png"] + sorted(p.name for p in d.glob("read_*.png")) + ["plan.png"]
+    return [f"{STEP}/{n}" for n in names if (d / n).is_file()]
 
 
 def gate(ctx: StepContext) -> dict:
@@ -212,10 +205,9 @@ def gate(ctx: StepContext) -> dict:
     if model is None or contents is None:
         return empty_gate(summary)
     verify = read_json(d / "verify.json", {"problems": [], "notes": []})
-    mt = modeltypes.for_model(model)
-    view = mt.gate_view(ctx, model, contents)
+    view = engine.gate_view(ctx, model, contents)
     g = empty_gate(summary)
-    g["metrics"] = {"model_type": mt.name, **view["metrics"]}
+    g["metrics"] = view["metrics"]
     g["images"] = gate_images(d)
     g["tables"] = view["tables"]
     g["notes"] = [f"problem: {p}" for p in verify["problems"]] + verify["notes"] + view["notes"]
