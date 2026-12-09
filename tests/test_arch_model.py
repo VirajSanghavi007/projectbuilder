@@ -369,3 +369,10 @@ def test_real_maitri_drawing(accoreconsole_available, tmp_path):
                        labels=am.read_slab_labels(dxf))
     assert {f["id"]: f["top"] for f in m["floors"]} == {"F-R1": 275.0, "F-R2": 275.0, "F-R3": 275.0, "F-R5": 450.0}
     assert not any(w["kind"] == "stone" for w in m["walls"])   # every stone outline is also a wall hatch
+
+
+def test_rectangles_of_a_ring_follow_the_hole():
+    from shapely.geometry import Polygon
+    ring = Polygon([(0, 0), (10000, 0), (10000, 8000), (0, 8000)], [[(200, 200), (9800, 200), (9800, 7800), (200, 7800)]])
+    rects = am.rectangles(ring)
+    assert len(rects) == 4 and sum(r.area for r in rects) == pytest.approx(ring.area)

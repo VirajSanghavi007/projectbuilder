@@ -1,11 +1,12 @@
 """Read a DXF into plain data every part of the engine uses (all lengths drawing mm).
 
-    read_drawing(dxf) -> {"outlines": [{"id", "layer", "kind": hatch|lwpolyline|polyline, "closed", "pts"}],
+    read_drawing(dxf) -> {"outlines": [{"id", "layer", "kind": hatch|lwpolyline|polyline, "closed", "entity",
+                                        "pts"}],
                           "circles": [{"layer", "c", "r"}], "texts": [{"text", "x", "y"}],
                           "levels": [[value, x, y]], "pitches": [[deg, x, y]], "dimensions": [[measured, text]]}
 
 Outlines are every closed polyline, every open LWPOLYLINE with 3 or more points and every hatch boundary path,
-inside blocks too, one entry per path (so a hatch with an island gives two). solids() joins an outline with the
+inside blocks too, one entry per path (so a hatch with an island gives two, with the same entity number). solids() joins an outline with the
 smaller ones inside it on the same layer into one polygon with holes. The data is JSON, so it can be cached.
 """
 
@@ -73,12 +74,12 @@ def read_drawing(dxf: Path) -> dict:
     doc = ezdxf.readfile(str(dxf))
     outlines, circles, texts, levels, pitches = [], [], [], [], []
 
-    def add(layer, kind, closed, pts):
-        if len(pts) >= 3:
+    def add(layer, kind, closed, pts, ent):
+        if len(pts) >= 3:          # full precision: Maitri's two copies of the house tie-break on it
             outlines.append({"id": f"O{len(outlines) + 1}", "layer": layer, "kind": kind, "closed": closed,
-                             "pts": [[round(x, 3), round(y, 3)] for x, y in pts]})
+                             "entity": ent, "pts": [[x, y] for x, y in pts]})
 
-    for e in am._walk(doc.modelspace(), "*"):
+    for ent, e in enumerate(am._walk(doc.modelspace(), "*")):
         lay, t = e.dxf.layer, e.dxftype()
         try:
             if t in ("TEXT", "MTEXT"):
@@ -91,12 +92,12 @@ def read_drawing(dxf: Path) -> dict:
                     pitches.append([float(m.group(1)), round(p.x, 1), round(p.y, 1)])
             elif t == "HATCH":
                 for pth in ezpath.from_hatch(e):
-                    add(lay, "hatch", True, [(v.x, v.y) for v in pth.flattening(20)])
+                    add(lay, "hatch", True, [(v.x, v.y) for v in pth.flattening(20)], ent)
             elif t in ("LWPOLYLINE", "POLYLINE"):
                 pts = [(v.x, v.y) for v in ezpath.make_path(e).flattening(20)]
                 closed = bool(e.is_closed) or (len(pts) >= 4 and math.dist(pts[0], pts[-1]) <= CLOSE_MM)
                 if closed or t == "LWPOLYLINE":
-                    add(lay, t.lower(), closed, pts)
+                    add(lay, t.lower(), closed, pts, ent)
             elif t == "CIRCLE":
                 c = e.dxf.center
                 circles.append({"layer": lay, "c": [round(c.x, 1), round(c.y, 1)], "r": round(e.dxf.radius, 1)})

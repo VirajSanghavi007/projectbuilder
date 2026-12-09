@@ -116,8 +116,9 @@ def rectangles(poly: Polygon, snap=SNAP_MM) -> list[Polygon]:
     """Split a (rotated) rectilinear polygon into few rectangles, in the original frame."""
     ang = main_angle(poly)
     p = rotate(poly, -ang, origin=(0, 0)).buffer(0)
-    xs = _snap([c[0] for c in p.exterior.coords], snap)
-    ys = _snap([c[1] for c in p.exterior.coords], snap)
+    corners = list(p.exterior.coords) + [c for h in p.interiors for c in h.coords]    # a hole's edges cut too
+    xs = _snap([c[0] for c in corners], snap)
+    ys = _snap([c[1] for c in corners], snap)
     if len(xs) < 2 or len(ys) < 2:
         return []
     nx, ny = len(xs) - 1, len(ys) - 1
