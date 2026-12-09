@@ -694,3 +694,61 @@ def test_a_run_that_crashes_touches_no_scripts(env):
     pipe.run_step("drawing").result()
     assert st(env, "drawing")["status"] == "failed"
     assert not any(getattr(e, "aborted", []) for e in FakeEdit.instances)
+
+
+# ---------- a step's question can be skipped for a fix (Yugee Run2, 2026-12-09) ----------
+def test_fix_while_the_step_asks_a_question_starts_the_fixer_and_passes_the_question_on(env):
+    lesson_reply = msg(text('{"rule": "D90 means a diameter", "scope": "all"}'))
+    pipe, client = make(env, [msg(tool("ask_human", {"question": "A, B or C?"})), finish("check fixed"),
+                              lesson_reply], edits=[])
+    pipe.run_step("drawing").result()
+    assert st(env, "drawing")["status"] == "waiting_human"
+    pipe.fix("drawing", "the D90 check is wrong for diameters").result()
+    s = st(env, "drawing")
+    assert s["status"] == "at_gate" and s["question"] is None and s["fix_result"]["ok"] is True
+    first = client.calls[1]["messages"][0]["content"]
+    assert "the D90 check is wrong for diameters" in first and "A, B or C?" in first
+    assert "Fix mode" in client.calls[1]["system"][0]["text"]
+    assert FakeEdit.instances[-1].started
+
+
+def test_a_fix_at_the_gate_does_not_mention_a_question(env):
+    env[0].set_status("drawing", "at_gate", summary="first", question="old question")
+    pipe, client = make(env, [finish("ok"), msg(text("{}"))], edits=[])
+    pipe.fix("drawing", "use 20 mm cladding").result()
+    assert "old question" not in client.calls[0]["messages"][0]["content"]
+
+
+def test_a_question_from_a_fix_in_progress_must_be_answered(env):
+    env[0].set_status("drawing", "waiting_human", mode="fix", question="which file?")
+    pipe, client = make(env, [])
+    with pytest.raises(ValueError, match="answer it first"):
+        pipe.fix("drawing", "x")
+    assert client.calls == []
+
+
+@pytest.mark.parametrize("status", ["running", "pending", "stale"])
+def test_no_fix_while_running_or_not_started(env, status):
+    env[0].set_status("drawing", status)
+    pipe, _ = make(env, [])
+    with pytest.raises(ValueError, match="a fix needs the step"):
+        pipe.fix("drawing", "x")
+
+
+def test_system_prompt_says_the_agent_cannot_start_the_fixer(env):
+    pipe, _ = make(env, [])
+    system, _ = pipe.build_system("drawing")
+    assert "You cannot start the fixer" in system and "never offer" in system
+
+
+def test_the_skipped_question_is_gone_while_the_fixer_runs(env):
+    seen = []
+
+    def fixer_turn(kwargs):
+        seen.append(dict(st(env, "drawing")))
+        return finish("ok")
+    pipe, client = make(env, [msg(tool("ask_human", {"question": "A, B or C?"})), fixer_turn, msg(text("{}"))],
+                        edits=[])
+    pipe.run_step("drawing").result()
+    pipe.fix("drawing", "fix the check").result()
+    assert seen[0]["status"] == "running" and seen[0]["question"] is None

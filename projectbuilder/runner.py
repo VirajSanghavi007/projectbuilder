@@ -271,14 +271,21 @@ class Pipeline:
 
     def fix(self, step: str, text: str) -> Future:
         self._check_step(step)
-        status = self.project.step(step)["status"]
-        if status not in ("at_gate", "approved", "failed"):
-            raise ValueError(f"a fix needs the step at its gate, approved or failed; it is {status}")
+        st = self.project.step(step)
+        status = st["status"]
+        # A step's own question can be skipped for a fix (the step agent cannot start the fixer, only the
+        # reviewer can). A question from a fix in progress cannot: that fix holds the scripts until answered.
+        asking = status == "waiting_human" and st.get("mode", "run") != "fix"
+        if status not in ("at_gate", "approved", "failed") and not asking:
+            if status == "waiting_human":
+                raise ValueError("this fix is waiting for your answer; answer it first")
+            raise ValueError(f"a fix needs the step at its gate, approved, failed or asking a question; it is {status}")
         return self._submit(self._fix, step, text, status == "approved")
 
     def _fix(self, step, text, was_approved):
         self._usage.pop(step, None)
         st = self.project.step(step)
+        skipped_question = st.get("question") if st["status"] == "waiting_human" else None
         edit = self.code_edit_factory(self.root)
         try:
             edit.start(self._owner(step))
@@ -288,13 +295,16 @@ class Pipeline:
         system = self._fix_system(step)
         _, ids = self.build_system(step)
         self._status(step, "running", mode="fix", fix={"text": text, "attempt": 0, "was_approved": was_approved},
-                     lessons_used=ids, fix_result=None, proposed_lesson=None)
+                     lessons_used=ids, fix_result=None, proposed_lesson=None, question=None)
         ctx = self._ctx(step)
         tools = self._tools(step, ctx, "fix", edit)
         gate = st.get("gate") or {}
         first = (f"Fix request from the reviewer:\n{text}\n\nThe step's current result: {st.get('summary', '')}\n"
                  f"Problems at the gate: {json.dumps(st.get('problems', []))}\nGate metrics: "
                  f"{json.dumps(gate.get('metrics', {}), default=str)}")
+        if skipped_question:
+            first += ("\n\nThe step had stopped to ask the reviewer this question, which the reviewer answered with "
+                      f"this fix request instead:\n{skipped_question}")
         messages = [{"role": "user", "content": first}]
         res = agent.run_agent(self.client, system, messages, tools, ctx.on_event, model=self._fix_model())
         self._fix_loop(step, ctx, system, tools, edit, res, text, 0, was_approved)

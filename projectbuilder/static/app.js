@@ -133,7 +133,9 @@ function renderGate() {
   $("lesson-card").dataset.key = key;
   $("approve").disabled = s.status !== "at_gate";
   $("rerun").disabled = s.status === "running" || s.status === "pending" && shownStep !== currentStep();
-  $("apply-fix").disabled = !["at_gate", "approved", "failed"].includes(s.status);
+  const asking = s.status === "waiting_human" && s.mode !== "fix";
+  $("apply-fix").disabled = !(["at_gate", "approved", "failed"].includes(s.status) || asking);
+  $("question-skip").hidden = !asking;
   $("gate-error").textContent = "";
 }
 

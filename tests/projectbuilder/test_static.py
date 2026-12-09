@@ -336,3 +336,10 @@ def test_page_has_the_activity_feed():
     js = (STATIC / "app.js").read_text(encoding="utf-8")
     assert 'id="now"' in html and 'id="activity-list"' in html
     assert "/activity?step=" in js and "setInterval(tickNow" in js and "Working..." not in js
+
+
+def test_apply_fix_works_while_a_step_asks_a_question():
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    js = (STATIC / "app.js").read_text(encoding="utf-8")
+    assert 'id="question-skip"' in html
+    assert 's.status === "waiting_human" && s.mode !== "fix"' in js and "|| asking" in js
