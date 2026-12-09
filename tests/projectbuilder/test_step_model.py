@@ -285,3 +285,10 @@ def test_readback_error_in_revit_raises_readable(tmp_path):
     t["build_revit"].fn({})
     with pytest.raises(RuntimeError, match="(?s)readback failed in Revit.*cannot open"):
         t["readback_revit"].fn({})
+
+
+def test_revit_script_makes_shapes_from_meshes_json():
+    src = (ROOT / "dynamo" / "maitri_revit.py").read_text(encoding="utf-8")
+    assert 'MESHES = g.get("MESHES")' in src and 'step("shapes"' in src and "DirectShape.CreateElement" in src
+    rb = (ROOT / "dynamo" / "maitri_readback.py").read_text(encoding="utf-8")
+    assert 'res["shapes"].append' in rb

@@ -17,6 +17,9 @@ finish layer; the wall's location line is the core centre line, so the drawing's
 walls, floor slabs, sloped roofs
 (one eave edge each, so the whole roof plane sits at the pitch), walls attached to the roofs,
 the DWG link, a shaded 3D view and PNG exports in revit/checks.
+  MESHES meshes.json from ProjectBuilder (export3d.write_meshes): solids and Specialised parts (a dome's glass,
+         ...) as triangles in mm, made DirectShapes (Generic Models), one per mesh, named like the mesh. None or
+         a missing file: no shapes. Every project goes through this one script (the General engine's model.json).
 """
 import json, math, os, traceback
 import clr
@@ -33,6 +36,7 @@ RVT = g.get("RVT", os.path.join(ROOT, "revit", "Maitri.rvt"))
 RESULT = g.get("RESULT", os.path.join(ROOT, "revit", "checks", "maitri_build.json"))
 CLAD = g.get("CLAD", {"name": "stone cladding", "thickness": 20.0})
 CHECKS = g.get("CHECKS", os.path.join(ROOT, "revit", "checks"))   # where the PNG exports go
+MESHES = g.get("MESHES")
 FT = 304.8
 COLORS = {"wall": (236, 230, 218), "glass": (150, 195, 225), "stone": (160, 150, 130),
           "roof": (88, 92, 98), "slab": (200, 200, 200), "clad": (176, 160, 135)}
@@ -315,6 +319,34 @@ def roofs():
     return out
 
 
+def shapes():
+    """Each mesh in MESHES as a DirectShape (Generic Models); a mesh that will not build is skipped and listed."""
+    if not MESHES or not os.path.isfile(MESHES):
+        return {"made": 0, "failed": [], "n_failed": 0}
+    data = json.load(open(MESHES))
+    cat = DB.ElementId(DB.BuiltInCategory.OST_GenericModel)
+    made, fails = 0, []
+    for m in data.get("meshes", []):
+        try:
+            V = m["vertices"]
+            b = DB.TessellatedShapeBuilder()
+            b.OpenConnectedFaceSet(False)
+            for f in m["faces"]:
+                pts = List[DB.XYZ]([DB.XYZ(V[i][0] / FT, V[i][1] / FT, V[i][2] / FT) for i in f])
+                b.AddFace(DB.TessellatedFace(pts, DB.ElementId.InvalidElementId))
+            b.CloseConnectedFaceSet()
+            b.Target = DB.TessellatedShapeBuilderTarget.AnyGeometry
+            b.Fallback = DB.TessellatedShapeBuilderFallback.Mesh
+            b.Build()
+            ds = DB.DirectShape.CreateElement(doc, cat)
+            ds.SetShape(b.GetBuildResult().GetGeometricalObjects())
+            ds.Name = m["name"]
+            made += 1
+        except Exception as e:
+            fails.append("%s: %s" % (m.get("name"), str(e).splitlines()[0] if str(e) else type(e).__name__))
+    return {"made": made, "failed": fails[:10], "n_failed": len(fails)}
+
+
 def attach():
     ok, err = 0, None
     for wl, w in S["walls"]:
@@ -387,7 +419,8 @@ def export():
 def counts():
     c = lambda cat: DB.FilteredElementCollector(doc).OfCategory(cat).WhereElementIsNotElementType().GetElementCount()
     return {"walls": c(DB.BuiltInCategory.OST_Walls), "roofs": c(DB.BuiltInCategory.OST_Roofs),
-            "floors": c(DB.BuiltInCategory.OST_Floors)}
+            "floors": c(DB.BuiltInCategory.OST_Floors),
+            "shapes": DB.FilteredElementCollector(doc).OfClass(DB.DirectShape).GetElementCount()}
 
 
 def save():
@@ -401,6 +434,7 @@ step("setup", lambda: tx("Maitri setup", setup))
 step("walls", lambda: tx("Maitri walls", walls))
 step("floors", lambda: tx("Maitri floors", floors))
 step("roofs", lambda: tx("Maitri roofs", roofs))
+step("shapes", lambda: tx("Shapes", shapes))
 step("attach", lambda: tx("Maitri attach", attach))
 step("link", lambda: tx("Maitri DWG link", link))
 step("views", lambda: tx("Maitri views", views))

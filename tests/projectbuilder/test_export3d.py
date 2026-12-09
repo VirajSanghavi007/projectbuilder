@@ -109,3 +109,50 @@ def test_wall_along_y_has_its_thickness_and_glass_its_base():
     assert hi[0] - lo[0] == pytest.approx(0.3) and hi[2] - lo[2] == pytest.approx(4.0)
     lo, hi = sc.geometry[sc.graph["glass_1"][1]].bounds
     assert lo[1] == pytest.approx(0.375) and hi[1] == pytest.approx(2.825)
+
+
+# ---------- General: solids, holes, special parts, meshes.json for Revit ----------
+
+RING = {"id": "S1", "layer": "WALLS", "outline": [[0, 0], [10000, 0], [10000, 8000], [0, 8000]],
+        "holes": [[[200, 200], [9800, 200], [9800, 7800], [200, 7800]]], "base": 0.0, "top": 1000.0}
+
+
+def test_prism_with_hole_volume():
+    m = export3d._prism(RING["outline"], lambda x, y, h: 1000.0 * h, holes=RING["holes"])
+    assert m.volume == pytest.approx((10 * 8 - 9.6 * 7.6) * 1.0, rel=1e-6)
+
+
+def test_solid_mesh_heights():
+    m = export3d.solid_mesh({**RING, "base": 500.0, "top": 2500.0})
+    assert m.bounds[0][1] == pytest.approx(0.5) and m.bounds[1][1] == pytest.approx(2.5)
+
+
+def test_scene_has_solids_and_special_nodes(monkeypatch):
+    from projectbuilder import special
+    import trimesh
+    box = trimesh.creation.box((1, 1, 1))
+    monkeypatch.setattr(special, "_SPECIALS", {"pond": special.Special(
+        name="pond", title="Pond", claims=lambda *_: None, build=lambda *_: {},
+        scene=lambda model, part: [("pond_1", box, (0, 0, 255, 255))])})
+    model = {"walls": [], "roofs": [], "floors": [], "solids": [RING], "special": {"pond": {"x": 1}}}
+    sc = export3d.model_scene(model)
+    assert set(sc.geometry) == {"solid_S1", "pond_1"}
+
+
+def test_scene_skips_a_special_that_is_no_longer_installed(monkeypatch):
+    from projectbuilder import special
+    monkeypatch.setattr(special, "_SPECIALS", {"other": None})
+    sc = export3d.model_scene({"walls": [], "roofs": [], "floors": [], "special": {"gone": {}}})
+    assert len(sc.geometry) == 0
+
+
+def test_meshes_json_matches_the_scene_in_mm_z_up(tmp_path, monkeypatch):
+    model = {"walls": [], "roofs": [], "floors": [], "solids": [RING], "special": {}}
+    out = export3d.write_meshes(model, tmp_path / "meshes.json")
+    data = json.loads(out.read_text())
+    (m,) = data["meshes"]
+    assert m["name"] == "solid_S1" and m["category"] == "solid"
+    zs = [v[2] for v in m["vertices"]]
+    assert min(zs) == pytest.approx(0) and max(zs) == pytest.approx(1000)
+    assert max(v[0] for v in m["vertices"]) == pytest.approx(10000)
+    assert len(m["faces"]) == len(export3d.solid_mesh(RING).faces)

@@ -45,7 +45,7 @@ def mm(p):
 
 
 def read(doc):
-    res = {"file": doc.PathName, "walls": [], "floors": [], "roofs": [], "link": []}
+    res = {"file": doc.PathName, "walls": [], "floors": [], "roofs": [], "link": [], "shapes": []}
     for w in DB.FilteredElementCollector(doc).OfClass(DB.Wall):
         c = w.Location.Curve
         p = w.get_Parameter
@@ -75,6 +75,10 @@ def read(doc):
             "offset": r.get_Parameter(DB.BuiltInParameter.ROOF_LEVEL_OFFSET_PARAM).AsDouble() * FT,
             "thick": r.get_Parameter(DB.BuiltInParameter.ROOF_ATTR_THICKNESS_PARAM).AsDouble() * FT,
             "zmin": bb.Min.Z * FT, "zmax": bb.Max.Z * FT})
+    for d in DB.FilteredElementCollector(doc).OfClass(DB.DirectShape):
+        bb = d.get_BoundingBox(None)
+        res["shapes"].append({"name": d.Name, "zmin": bb.Min.Z * FT if bb else None,
+                              "zmax": bb.Max.Z * FT if bb else None})
     for l in DB.FilteredElementCollector(doc).OfClass(DB.ImportInstance):
         res["link"].append({"linked": l.IsLinked, "origin": mm(l.GetTotalTransform().Origin)})
     return res

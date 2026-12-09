@@ -1,5 +1,7 @@
 """model.json (and imported BIPV panels) -> a trimesh scene -> model.glb (Blender, the viewer), model.obj and
-model.dae (SketchUp). export_all asks the model's type for the scene; model_scene below is walls_roofs'.
+model.dae (SketchUp). One scene for every project: General's walls, slabs, roofs and solids, then each Specialised
+module's part (its own scene hook), then the panels. write_meshes saves the solids and special parts as triangles
+(mm, Z-up, model frame) for the Revit build, which makes them DirectShapes.
 
 Geometry follows what the Revit build makes from the same model: walls and glass are boxes along their centre
 line from base to top, slabs are the outline 150 mm thick under the slab top, roofs are the outline lifted onto
@@ -48,11 +50,11 @@ def wall_mesh(w: dict) -> trimesh.Trimesh:
     return _hull([(x, y, z) for z in (w["base"], w["top"]) for x, y in ring])
 
 
-def _prism(outline, z_of) -> trimesh.Trimesh:
-    """Outline extruded 1 unit, then each vertex's height set by z_of(x, y, h) with h 0 (bottom) or 1 (top)."""
-    poly = Polygon(outline)
-    if not poly.exterior.is_ccw:
-        poly = Polygon(list(poly.exterior.coords)[::-1])
+def _prism(outline, z_of, holes=()) -> trimesh.Trimesh:
+    """Outline (with holes) extruded 1 unit, then each vertex's height set by z_of(x, y, h) with h 0 (bottom) or
+    1 (top)."""
+    from shapely.geometry.polygon import orient
+    poly = orient(Polygon(outline, [list(h) for h in holes or ()]), 1.0)
     m = trimesh.creation.extrude_polygon(poly, 1.0)
     v = np.array(m.vertices)
     v[:, 2] = [z_of(x, y, h) for x, y, h in v]
@@ -66,6 +68,26 @@ def slab_mesh(f: dict) -> trimesh.Trimesh:
 def roof_mesh(r: dict) -> trimesh.Trimesh:
     import arch_model as am
     return _prism(r["outline"], lambda x, y, h: am.roof_underside(r, (x, y)) + r["thickness"] * h)
+
+
+def solid_mesh(s: dict) -> trimesh.Trimesh:
+    return _prism(s["outline"], lambda x, y, h: s["base"] + (s["top"] - s["base"]) * h, s.get("holes") or ())
+
+
+SOLID_COLOR = (205, 200, 190, 255)
+
+
+def special_meshes(model: dict) -> list:
+    """[(node name, mesh, rgba, module name)] of every Specialised part in the model. A part whose module is no
+    longer installed is skipped."""
+    from projectbuilder import special
+    out = []
+    for name, part in (model.get("special") or {}).items():
+        s = special.specials().get(name)
+        if s is None:
+            continue
+        out += [(n, m, c, name) for n, m, c in s.scene(model, part)]
+    return out
 
 
 def panel_mesh(p: dict) -> trimesh.Trimesh:
@@ -86,6 +108,11 @@ def model_scene(model: dict, panels=()) -> trimesh.Scene:
     for r in model.get("roofs", []):
         sc.add_geometry(_paint(roof_mesh(r), COLORS["roof"]), node_name=f"roof_{r['id']}",
                         geom_name=f"roof_{r['id']}")
+    for so in model.get("solids", []):
+        sc.add_geometry(_paint(solid_mesh(so), SOLID_COLOR), node_name=f"solid_{so['id']}",
+                        geom_name=f"solid_{so['id']}")
+    for n, m, c, _ in special_meshes(model):
+        sc.add_geometry(_paint(m, c), node_name=n, geom_name=n)
     for p in panels:
         sc.add_geometry(_paint(panel_mesh(p), PANEL_COLORS.get(p.get("kind"), COLORS["panel"])),
                         node_name=f"panel_{p['id']}", geom_name=f"panel_{p['id']}")
@@ -93,9 +120,27 @@ def model_scene(model: dict, panels=()) -> trimesh.Scene:
 
 
 def export_all(model: dict, panels, out_dir: Path) -> dict[str, Path]:
-    """The model's type draws the scene (walls_roofs: model_scene above); the three files are written here."""
-    from projectbuilder import modeltypes
-    return write_scene(modeltypes.for_model(model).scene(model, panels), out_dir)
+    return write_scene(model_scene(model, panels), out_dir)
+
+
+def _mm_z_up(mesh: trimesh.Trimesh) -> list:
+    v = np.asarray(mesh.vertices, dtype=float) * 1000.0         # (x, z, -y) m -> (x, y, z) mm
+    return np.column_stack([v[:, 0], -v[:, 2], v[:, 1]]).round(2).tolist()
+
+
+def write_meshes(model: dict, path: Path) -> Path:
+    """meshes.json: {"meshes": [{"name", "category": solid | <special module>, "vertices", "faces"}]} for the
+    shapes Revit has no native element for."""
+    import json
+    meshes = [{"name": f"solid_{so['id']}", "category": "solid", "mesh": solid_mesh(so)}
+              for so in model.get("solids", [])]
+    meshes += [{"name": n, "category": mod, "mesh": m} for n, m, _, mod in special_meshes(model)]
+    out = {"meshes": [{"name": d["name"], "category": d["category"], "vertices": _mm_z_up(d["mesh"]),
+                       "faces": np.asarray(d["mesh"].faces).tolist()} for d in meshes]}
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(out), encoding="utf-8")
+    return path
 
 
 def write_scene(sc: trimesh.Scene, out_dir: Path) -> dict[str, Path]:
