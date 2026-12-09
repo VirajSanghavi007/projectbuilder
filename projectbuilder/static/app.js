@@ -1,6 +1,6 @@
 // The page: project list, steps and the review gate, lessons tab. State is re-fetched on every event.
 import { Viewer } from "./viewer.js";
-import { barLayout, nextStep, versioned } from "./sunmath.js";
+import { barLayout, elapsed, money, nextStep, versioned } from "./sunmath.js";
 
 const STEPS = ["drawing", "model", "bipv", "sun", "costing"];
 const TITLES = { drawing: "1. Read + clean drawing", model: "2. 3D model", bipv: "3. BIPV components",
@@ -15,6 +15,7 @@ let current = null;       // project name
 let state = null;         // project state
 let shownStep = null;     // the step whose gate is shown
 let source = null;        // EventSource
+let act_ = null;          // the shown step's activity (what it did, what it waits on)
 const skipped = new Set(JSON.parse(sessionStorage.getItem("pb-skipped") || "[]"));
 
 async function api(path, opts = {}) {
@@ -72,11 +73,10 @@ async function refresh() {
   if (!current) return;
   state = await api(`/api/projects/${enc(current)}`);
   $("project-title").textContent = state.name;
-  const cost = STEPS.reduce((t, s) => t + (state.steps[s].gate?.usage?.cost_usd || 0), 0);
-  $("project-cost").textContent = `${state.name}: about $${cost.toFixed(2)} so far`;
   if (!shownStep || !state.steps[shownStep]) shownStep = currentStep();
   renderSteps();
   renderGate();
+  await renderActivity();
   await renderViewer();
 }
 
@@ -98,7 +98,7 @@ function renderGate() {
   const s = state.steps[shownStep];
   const g = s.gate || {};
   $("gate-title").textContent = TITLES[shownStep];
-  $("gate-summary").textContent = s.summary || (s.status === "running" ? "Working..." : "");
+  $("gate-summary").textContent = s.summary || "";
   const u = g.usage;
   $("gate-usage").textContent = u ? `${u.input_tokens + u.cache_read_input_tokens} input, ${u.output_tokens} output tokens` +
     (u.cost_usd !== undefined ? `, about $${u.cost_usd.toFixed(2)}` : "") : "";
@@ -136,6 +136,42 @@ function renderGate() {
   $("apply-fix").disabled = !["at_gate", "approved", "failed"].includes(s.status);
   $("gate-error").textContent = "";
 }
+
+// ---------- activity: what the step did and what it is doing now ----------
+const hhmmss = (t) => (t || "").slice(11, 19);
+async function renderActivity() {
+  try {
+    act_ = await api(`/api/projects/${enc(current)}/activity?step=${shownStep}`);
+  } catch {
+    act_ = null;
+  }
+  $("project-cost").textContent = act_ ? `${state.name}: about ${money(act_.project_cost_usd)} spent so far` : "";
+  const lines = act_?.lines || [];
+  const running = state.steps[shownStep].status === "running";
+  $("activity").hidden = !lines.length;
+  if (running) $("activity").open = true;
+  $("activity").querySelector("summary").textContent = `What it did (${lines.length})` +
+    (act_?.run_cost_usd ? `, about ${money(act_.run_cost_usd)}` : "");
+  const list = $("activity-list");
+  const atEnd = list.scrollTop + list.clientHeight >= list.scrollHeight - 4;
+  list.innerHTML = lines.map((l) =>
+    `<li class="${esc(l.kind)}"><span class="t">${esc(hhmmss(l.t))}</span>${esc(l.text)}</li>`).join("");
+  if (atEnd || running) list.scrollTop = list.scrollHeight;
+  tickNow();
+}
+
+// The "Now:" line ticks every second while the step runs, so a long tool call still looks alive.
+function tickNow() {
+  const running = !!state && state.steps[shownStep]?.status === "running";
+  $("now").hidden = !running;
+  if (!running) return;
+  const w = act_?.waiting_on;
+  const since = w ? w.t : act_?.last_t;
+  const secs = since ? (Date.now() - new Date(since).getTime()) / 1000 : null;
+  const what = w ? w.label : "thinking about the next move";
+  $("now-text").textContent = `Now: ${what}` + (secs !== null ? `, ${elapsed(secs)}` : "");
+}
+setInterval(tickNow, 1000);
 
 // One-series column chart (SVG): blue columns, 4 px rounded tops, square at the baseline, hairline grid,
 // a tooltip per column. The table below the chart is its table view.

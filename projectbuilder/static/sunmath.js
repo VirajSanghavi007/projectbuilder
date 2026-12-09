@@ -117,3 +117,15 @@ export function cameraDistance(size, withDome, aspect = 1, fovDeg = 45) {
   const halfH = Math.atan(Math.tan(halfV) * aspect);
   return (size * 1.5 * 1.1) / Math.sin(Math.min(halfV, halfH));
 }
+
+// Seconds as the activity feed says them: "8 s", "1 min 12 s". Negative (clock skew) counts as 0.
+export function elapsed(seconds) {
+  const s = Math.max(0, Math.round(seconds));
+  return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
+}
+
+// What the project has cost so far: never "$0.00" once money is spent.
+export function money(usd) {
+  if (!usd) return "$0.00";
+  return usd < 0.01 ? "under $0.01" : `$${usd.toFixed(2)}`;
+}

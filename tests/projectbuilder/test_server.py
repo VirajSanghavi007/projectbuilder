@@ -305,6 +305,9 @@ def test_binds_localhost_only(monkeypatch):
     monkeypatch.setattr(main.uvicorn, "run", lambda app, host, port, **k: seen.update(host=host, port=port))
     monkeypatch.setattr(main.webbrowser, "open", lambda url: seen.update(url=url))
     monkeypatch.setattr(main, "build_app", lambda: "app")
+    monkeypatch.setattr(main, "port_in_use", lambda port, host=main.HOST: False)
+    from projectbuilder import llm
+    monkeypatch.setattr(llm, "load_saved_keys", lambda: [])
     main.main(["--port", "9911"])
     assert seen == {"host": "127.0.0.1", "port": 9911, "url": "http://127.0.0.1:9911/"}
     seen.clear()

@@ -110,6 +110,9 @@ class Pipeline:
     def _status(self, step, status, **info):
         with self._lock:
             self.project.set_status(step, status, **info)
+            # The page's activity feed starts a run at a "running" line with mode run or fix (activity.py).
+            mode = info.get("mode", "answer") if status == "running" else None
+            self.project.log_event(step, "status", {"status": status, **({"mode": mode} if mode else {})})
         self.on_event("status", {"step": step, "status": status})
 
     def _ctx(self, step) -> StepContext:

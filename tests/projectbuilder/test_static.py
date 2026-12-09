@@ -316,3 +316,23 @@ def test_page_loads_every_local_script_by_a_content_versioned_url(tmp_path):
     assert imports["/static/viewer.js"].startswith("/static/viewer.js?v=")
     assert imports["/static/sunmath.js"].startswith("/static/sunmath.js?v=")
     assert imports["three"].startswith("https://unpkg.com/three@")
+
+
+@node
+@pytest.mark.parametrize("secs,expect", [(0, "0 s"), (8.4, "8 s"), (59.6, "1 min 0 s"), (72, "1 min 12 s"),
+                                         (-3, "0 s")])
+def test_elapsed(secs, expect):
+    assert run_node(f"return m.elapsed({secs});") == expect
+
+
+@node
+@pytest.mark.parametrize("usd,expect", [(0, "$0.00"), (0.004, "under $0.01"), (0.021, "$0.02"), (3.456, "$3.46")])
+def test_money_never_shows_zero_once_spent(usd, expect):
+    assert run_node(f"return m.money({usd});") == expect
+
+
+def test_page_has_the_activity_feed():
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    js = (STATIC / "app.js").read_text(encoding="utf-8")
+    assert 'id="now"' in html and 'id="activity-list"' in html
+    assert "/activity?step=" in js and "setInterval(tickNow" in js and "Working..." not in js

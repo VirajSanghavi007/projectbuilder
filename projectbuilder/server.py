@@ -28,6 +28,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, field_validator
 
 from projectbuilder import llm
+from projectbuilder.activity import activity
 from projectbuilder.code_edit import CodeEdit
 from projectbuilder.lessons import LessonStore
 from projectbuilder.project import STEPS, TITLES, Project, check_name
@@ -361,6 +362,12 @@ def create_app(root: Path, client_factory, revit_factory, pipeline_factory=Pipel
         if not target.is_file():
             raise HTTPException(404, "not found")
         return FileResponse(target)
+
+    @app.get("/api/projects/{name}/activity")
+    def step_activity(name: str, step: str):
+        if step not in STEPS:
+            raise HTTPException(404, f"no step {step!r}")
+        return activity(project_root(name), step)
 
     @app.get("/api/projects/{name}/events")
     def events(name: str, once: int = 0):

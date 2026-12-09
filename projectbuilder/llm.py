@@ -29,6 +29,38 @@ PRICES: dict[str, tuple[float, float, float]] = {
 }
 
 
+KEY_NAMES = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "PB_PROVIDER")
+
+
+def saved_user_variable(name: str) -> str | None:
+    """A Windows user environment variable as saved (HKCU\\Environment), or None. A terminal opened from an app
+    that was already running when the key was saved does not have it in its environment."""
+    try:
+        import winreg
+    except ImportError:          # not Windows
+        return None
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as k:
+            value, _ = winreg.QueryValueEx(k, name)
+    except OSError:
+        return None
+    return value if isinstance(value, str) else None
+
+
+def load_saved_keys(env: dict | None = None, read=saved_user_variable) -> list[str]:
+    """Fill in API keys (and PB_PROVIDER) missing from this process's environment from the saved Windows user
+    variables. Values stay in this process; returns the names it filled, never the values."""
+    env = os.environ if env is None else env
+    filled = []
+    for name in KEY_NAMES:
+        if not env.get(name):
+            value = (read(name) or "").strip()
+            if value:
+                env[name] = value
+                filled.append(name)
+    return filled
+
+
 def provider(env: Mapping[str, str] | None = None) -> str:
     env = os.environ if env is None else env
     chosen = (env.get("PB_PROVIDER") or "").strip().lower()
