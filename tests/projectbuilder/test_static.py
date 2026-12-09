@@ -180,7 +180,7 @@ def test_gate_charts_are_drawn_as_svg_bars():
 def test_header_shows_provider_model_and_project_cost():
     html, js = read("index.html"), read("app.js")
     assert 'id="llm-info"' in html and 'id="project-cost"' in html
-    assert "h.models" in js and "cost_usd" in js
+    assert "health_.models" in js and "cost_usd" in js
 
 
 @node
@@ -355,3 +355,120 @@ def test_project_from_hash(hash_, expect):
 def test_page_opens_the_project_named_in_the_link():
     js = (STATIC / "app.js").read_text(encoding="utf-8")
     assert "projectFromHash(location.hash)" in js and "if (name) openProject(name)" in js
+
+
+# ---------- readable agent text ----------
+@node
+def test_md_lite_bullets_labels_bold_and_escaping():
+    got = run_node(r'return m.mdLite("Step 1 is blocked.\n\nMade:\n- 1 roof, **0 walls**\n- uses `R1`\n* <b>x</b>\nDone");')
+    assert got == ('<p>Step 1 is blocked.</p><p class="label">Made:</p>'
+                   "<ul><li>1 roof, <b>0 walls</b></li><li>uses <code>R1</code></li>"
+                   "<li>&lt;b&gt;x&lt;/b&gt;</li></ul><p>Done</p>")
+
+
+@node
+def test_md_lite_handles_empty_and_numbered_lists():
+    assert run_node(r"return [m.mdLite(null), m.mdLite(''), m.mdLite('1. a\n2) b')];") == \
+        ["", "", "<ul><li>a</li><li>b</li></ul>"]
+
+
+def test_summary_and_question_render_as_rich_text_and_long_ones_fold():
+    html, js = read("index.html"), read("app.js")
+    assert 'id="gate-summary" class="rich"' in html and 'id="question-text" class="rich"' in html
+    assert 'setRich("gate-summary"' in js and 'setRich("question-text"' in js
+    assert "Show more" in js and ".rich.clamp" in read("style.css")
+
+
+def test_system_prompt_asks_for_short_scannable_messages():
+    prompt = (STATIC.parent / "prompts" / "system.md").read_text(encoding="utf-8")
+    assert "150 words" in prompt and "Skipped or blocked" in prompt and "one sentence" in prompt
+    assert "—" not in prompt
+
+
+# ---------- readable wall of text, light/dark, the drawing view ----------
+@node
+def test_md_lite_turns_an_unstructured_paragraph_into_a_lead_and_bullets():
+    text = ("Blocked: the model has 0 walls and 0 roofs after the run. Readback found 0 discrepancies with model.json "
+            "which supplied nothing. No geometry was assumed anywhere in this step. export_3d failed with an empty scene "
+            "error. No GLB or OBJ was written. Requested fix: add a glazed skylight workflow for this sheet.")
+    got = run_node(f"return m.mdLite({json.dumps(text)});")
+    assert got.startswith('<p class="lead">Blocked: the model has 0 walls and 0 roofs after the run.</p><ul><li>Readback')
+    assert got.count("<li>") == 4          # "export_3d ..." starts lowercase, so it stays with the sentence before
+    short = run_node('return m.mdLite("Short one. Two. Three.");')
+    assert "<ul>" not in short and short == "<p>Short one. Two. Three.</p>"
+
+
+def test_page_has_light_and_dark_themes():
+    html, css, js, viewer = read("index.html"), read("style.css"), read("app.js"), read("viewer.js")
+    assert 'id="theme-toggle"' in html and "pb-theme" in html and 'dataset.theme' in html
+    assert ':root[data-theme="dark"]' in css and "color-scheme: dark" in css
+    assert "localStorage.setItem(\"pb-theme\"" in js and "viewer.setTheme(" in js and "setTheme(dark)" in viewer
+    body = css.split("/* header and banner */")[1]
+    assert not re.search(r"background: #(?!fff\b)[0-9a-f]{3,6}\b", body.replace("#fff;", ""))   # colours come from variables
+
+
+def test_page_has_the_drawing_view():
+    html, js = read("index.html"), read("app.js")
+    assert 'id="view-dwg"' in html and 'id="dwg-img"' in html
+    assert "/source-drawing" in js and 'viewMode = "dwg"' in js and "wireDwg()" in js
+
+
+# ---------- batch, per-project models, cancel (page) ----------
+@node
+@pytest.mark.parametrize("steps,want", [
+    ({"a": "approved", "b": "running", "c": "failed"}, "running"),
+    ({"a": "at_gate", "b": "waiting_human"}, "waiting_human"),
+    ({"a": "approved", "b": "at_gate"}, "at_gate"),
+    ({"a": "failed", "b": "cancelled"}, "failed"),
+    ({"a": "approved", "b": "cancelled"}, "cancelled"),
+    ({"a": "approved", "b": "approved"}, "approved"),
+    ({"a": "approved", "b": "pending"}, "pending"),
+    ({}, "pending"),
+])
+def test_project_status_picks_the_most_urgent(steps, want):
+    assert run_node(f"return m.projectStatus({json.dumps(steps)});") == want
+
+
+@node
+def test_model_options_mark_the_default_and_keep_a_custom_pick():
+    c = {"defaults": {"step": "s1", "fix": "f1"}, "models": ["s1", "f1", "x"]}
+    got = run_node(f"return [m.modelOptions({json.dumps(c)}, 'fix', 'f1'), m.modelOptions({json.dumps(c)}, 'step', 'mine')];")
+    assert [o["label"] for o in got[0]] == ["s1", "f1 (default)", "x", "Other model id..."]
+    assert [o["value"] for o in got[1]] == ["s1", "f1", "x", "mine", "__other"] and got[1][0]["label"] == "s1 (default)"
+
+
+@node
+def test_batch_items_use_the_shared_prompt_and_name_a_missing_one():
+    rows = [{"file": "a.dwg", "name": " A ", "prompt": ""}, {"file": "b.dwg", "name": "", "prompt": "own"}]
+    assert run_node(f"return m.batchItems({json.dumps(rows)}, 'all');") == {"names": ["A", ""], "prompts": ["all", "own"]}
+    assert "a.dwg" in run_node(f"return m.batchItems({json.dumps(rows)}, ' ');")["error"]
+    assert "pick" in run_node("return m.batchItems([], 'x');")["error"]
+
+
+@node
+@pytest.mark.parametrize("fn", ["Maitri House.dwg", "c#1.dxf", "__x.dwg", "%%%.dwg", "x" * 100 + ".dwg", "a.b.dwg"])
+def test_name_from_file_matches_the_server(fn):
+    assert run_node(f"return m.nameFromFile({json.dumps(fn)});") == server.name_from_file(fn)
+
+
+def test_page_has_the_batch_form_wired_to_the_route():
+    html, js = read("index.html"), read("app.js")
+    form = re.search(r'<form id="new-batch">.*?</form>', html, re.S).group(0)
+    assert 'id="batch-files"' in form and "multiple" in form and 'accept=".dwg,.dxf"' in form
+    assert 'id="batch-shared"' in form and 'id="batch-rows"' in form
+    assert '"/api/batch"' in js and 'fd.append("dwgs", f, f.name)' in js and 'fd.append("prompts"' in js
+    assert "batchItems(" in js and "withModels(" in js
+
+
+def test_project_list_shows_status_and_models_and_refreshes():
+    js = read("app.js")
+    assert "chip(projectStatus(p.steps))" in js and "p.batch.index" in js and "p.llm.step" in js
+    assert re.search(r"setInterval\(\(\) => \{ if \(!document\.hidden\) loadProjects\(\)", js)
+
+
+def test_every_step_can_be_cancelled_from_the_page():
+    html, js = read("index.html"), read("app.js")
+    assert re.search(r'<div class="actions">.*id="cancel-step"', html, re.S)
+    assert "/cancel`" in js and "data-cancel" in js and "confirm(" in js
+    assert '"running", "waiting_human"].includes(st)' in js and '"cancelled"' in js
+    assert re.search(r'cancelled: \["Cancelled"', js)

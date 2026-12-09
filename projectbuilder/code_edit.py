@@ -22,6 +22,14 @@ _CLAIM_LOCK = threading.Lock()
 MAX_READ = 60_000
 
 
+class ClaimHeld(RuntimeError):
+    """Another fix holds the scripts; owner is who ("project/step")."""
+
+    def __init__(self, owner: str):
+        super().__init__(f"another fix ({owner}) is editing the scripts; finish it at its gate first")
+        self.owner = owner
+
+
 @dataclass
 class TestRun:
     __test__ = False
@@ -97,7 +105,7 @@ class CodeEdit:
         with _CLAIM_LOCK:
             held = self.claim_owner(self.root)
             if owner and held and held != owner:
-                raise RuntimeError(f"another fix ({held}) is editing the scripts; finish it at its gate first")
+                raise ClaimHeld(held)
             dirty = self._git("status", "--porcelain", "--", *self._folders()).strip()
             if dirty and not (owner and held == owner):
                 raise RuntimeError("uncommitted changes in editable folders; commit or discard them first")

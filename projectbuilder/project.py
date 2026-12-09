@@ -21,7 +21,7 @@ from pathlib import Path
 STEPS = ("drawing", "model", "bipv", "sun", "costing")
 TITLES = {"drawing": "Read + clean drawing", "model": "3D model", "bipv": "BIPV application",
           "sun": "Sun path + generation", "costing": "Costing sheet"}
-STATUSES = ("pending", "running", "waiting_human", "at_gate", "approved", "stale", "failed")
+STATUSES = ("pending", "running", "waiting_human", "at_gate", "approved", "stale", "failed", "cancelled")
 INTERRUPTED = "interrupted, press Re-run"
 SAVE_RETRY_S = 5.0
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.()-]{0,79}$")
@@ -107,7 +107,8 @@ class Project:
 
     # ---------- create / open ----------
     @classmethod
-    def create(cls, projects_dir: Path, name: str, dwg: Path, prompt: str) -> "Project":
+    def create(cls, projects_dir: Path, name: str, dwg: Path, prompt: str, llm: dict | None = None,
+               batch: dict | None = None) -> "Project":
         check_name(name)
         root = Path(projects_dir) / name
         if root.exists():
@@ -119,6 +120,10 @@ class Project:
         (root / "input" / "prompt.md").write_text(prompt, encoding="utf-8")
         state = {"name": name, "created": _now(), "dwg": f"input/{dwg.name}", "prompt": prompt,
                  "params": {}, "steps": {s: _empty_step() for s in STEPS}}
+        if llm:
+            state["llm"] = dict(llm)       # this project's own models; absent: the app's default
+        if batch:
+            state["batch"] = dict(batch)
         p = cls(root, state)
         p.save()
         return p

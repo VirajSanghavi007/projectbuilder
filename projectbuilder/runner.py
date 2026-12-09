@@ -3,7 +3,10 @@ reviewer's answer, approval, re-run or fix prompt. Fixes may edit scripts throug
 full test suite passes, at most 3 attempts); a fix that keeps failing is saved as a failed attempt.
 
 Every public method validates at once and then runs its work on the project's single worker thread, returning a
-Future, so one project never runs two things at the same time.
+Future, so one project never runs two things at the same time. Projects run side by side (a batch): each has its
+own worker; Revit runs one job at a time across them (revit_job) and one fix edits the scripts at a time (a fix
+waits for another project's fix to let go of them). cancel() stops the running step at its next model or tool call,
+or drops a waiting question; the step becomes "cancelled" (Re-run starts it again).
 """
 
 from __future__ import annotations
@@ -13,11 +16,12 @@ import json
 import re
 import sys
 import threading
+import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
 from projectbuilder import agent
-from projectbuilder.code_edit import CodeEdit
+from projectbuilder.code_edit import ClaimHeld, CodeEdit
 from projectbuilder.project import STEPS, Project, _now
 from projectbuilder.steps import PROMPTS, ROOT, SPECS, StepContext
 
@@ -27,6 +31,8 @@ NOT_POSSIBLE = "The requested change is not possible or did not work: tests fail
 LESSON_ASK = ("Write the reusable rule this fix teaches, one line, and its scope: surface, project or all. "
               'Answer only with JSON: {"rule": "...", "scope": "surface|project|all"}.')
 USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+CANCELLED = "Cancelled by you. Press Re-run to start this step again."
+CLAIM_POLL_S = 2.0
 
 
 LOADED_NOTE = ("Your edit passed the full test suite and is committed ({commit}). {how} Now re-run the step's tools "
@@ -73,21 +79,31 @@ class Pipeline:
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"pb-{project.name}")
         self._lock = threading.RLock()
         self._usage: dict[str, dict] = {}
+        self._cancel = threading.Event()
+        self.models: dict | None = None     # {"step": ..., "fix": ...}: this project's models; None = defaults
 
     # ---------- plumbing ----------
     def _submit(self, fn, *args) -> Future:
         def job():
             step = args[0]
+            self._cancel.clear()        # a cancel is for the job running when it was pressed, never a later one
             try:
                 fn(*args)
+            except agent.Cancelled:
+                running = next((s for s in STEPS if self.project.step(s)["status"] == "running"), step)
+                self._stop(running, "cancelled", [CANCELLED])
             except Exception as e:   # never leave a step stuck in "running"
-                if self.project.step(step).get("mode") == "fix":    # undo a crashed fix's unverified edits
-                    try:
-                        self.code_edit_factory(self.root).abort(self._owner(step))
-                    except Exception as e2:
-                        e = RuntimeError(f"{e}; its script edits could not be undone either: {e2}")
-                self._status(step, "failed", problems=[f"internal error: {type(e).__name__}: {e}"])
+                self._stop(step, "failed", [f"internal error: {type(e).__name__}: {e}"])
         return self._pool.submit(job)
+
+    def _stop(self, step, status, problems) -> None:
+        """End a step that did not finish: a fix's unverified script edits are undone first."""
+        if self.project.step(step).get("mode") == "fix":
+            try:
+                self.code_edit_factory(self.root).abort(self._owner(step))
+            except Exception as e2:
+                problems = problems + [f"its script edits could not be undone: {e2}"]
+        self._status(step, status, problems=problems, question=None)
 
     def _owner(self, step: str) -> str:
         """Who holds the scripts during a fix (code_edit's claim)."""
@@ -176,7 +192,8 @@ class Pipeline:
         ctx = self._ctx(step)
         tools = self._tools(step, ctx, "run")
         messages = [{"role": "user", "content": self._start_message(step)}]
-        res = agent.run_agent(self.client, system, messages, tools, ctx.on_event)
+        res = agent.run_agent(self.client, system, messages, tools, ctx.on_event, model=self._model("step"),
+                              cancel=self._cancel)
         self._after(step, ctx, system, tools, res)
 
     def _after(self, step, ctx, system, tools, res, retries=MAX_CHECK_RETRIES) -> agent.AgentResult | None:
@@ -196,7 +213,8 @@ class Pipeline:
                 self._reply_to_last(res.messages, "Checks failed:\n- " + "\n- ".join(problems)
                                     + "\nFix what you can with the tools, then call finish_step again. If a problem "
                                       "cannot be fixed by you, explain it in the summary.")
-                res = agent.run_agent(self.client, system, res.messages, tools, ctx.on_event)
+                res = agent.run_agent(self.client, system, res.messages, tools, ctx.on_event,
+                                      model=self._model("step"), cancel=self._cancel)
                 continue
             self._to_gate(step, ctx, res.summary, problems)
             return res
@@ -229,13 +247,14 @@ class Pipeline:
             system = self._fix_system(step)
             tools = self._tools(step, ctx, "fix", edit)
             res = agent.resume_agent(self.client, system, messages, tools, text, ctx.on_event,
-                                     model=self._fix_model())
+                                     model=self._fix_model(), cancel=self._cancel)
             self._fix_loop(step, ctx, system, tools, edit, res, st["fix"]["text"], st["fix"].get("attempt", 0),
                            st["fix"].get("was_approved", False), st["fix"].get("kept"))
         else:
             system, _ = self.build_system(step)
             tools = self._tools(step, ctx, "run")
-            res = agent.resume_agent(self.client, system, messages, tools, text, ctx.on_event)
+            res = agent.resume_agent(self.client, system, messages, tools, text, ctx.on_event,
+                                     model=self._model("step"), cancel=self._cancel)
             self._after(step, ctx, system, tools, res)
 
     def approve(self, step: str) -> Future:
@@ -264,6 +283,22 @@ class Pipeline:
         self.project.mark_stale_after(step)
         self._run(step)
 
+    # ---------- cancel ----------
+    def cancel(self, step: str) -> Future | None:
+        """Stop a running step (at its next model or tool call) or drop a step's waiting question."""
+        self._check_step(step)
+        status = self.project.step(step)["status"]
+        if status == "running":
+            self._cancel.set()
+            return None
+        if status == "waiting_human":
+            return self._submit(self._cancel_waiting, step)
+        raise ValueError(f"step {step} is not running or waiting for an answer, it is {status}")
+
+    def _cancel_waiting(self, step: str) -> None:
+        if self.project.step(step)["status"] == "waiting_human":
+            self._stop(step, "cancelled", [CANCELLED])
+
     # ---------- fix ----------
     def _fix_system(self, step):
         system, _ = self.build_system(step)
@@ -276,10 +311,11 @@ class Pipeline:
         # A step's own question can be skipped for a fix (the step agent cannot start the fixer, only the
         # reviewer can). A question from a fix in progress cannot: that fix holds the scripts until answered.
         asking = status == "waiting_human" and st.get("mode", "run") != "fix"
-        if status not in ("at_gate", "approved", "failed") and not asking:
+        if status not in ("at_gate", "approved", "failed", "cancelled") and not asking:
             if status == "waiting_human":
                 raise ValueError("this fix is waiting for your answer; answer it first")
-            raise ValueError(f"a fix needs the step at its gate, approved, failed or asking a question; it is {status}")
+            raise ValueError("a fix needs the step at its gate, approved, failed, cancelled or asking a question; "
+                             f"it is {status}")
         return self._submit(self._fix, step, text, status == "approved")
 
     def _fix(self, step, text, was_approved):
@@ -287,10 +323,7 @@ class Pipeline:
         st = self.project.step(step)
         skipped_question = st.get("question") if st["status"] == "waiting_human" else None
         edit = self.code_edit_factory(self.root)
-        try:
-            edit.start(self._owner(step))
-        except RuntimeError as e:
-            self._status(step, "failed", problems=[f"cannot start a fix: {e}"])
+        if not self._claim(step, edit):
             return
         system = self._fix_system(step)
         _, ids = self.build_system(step)
@@ -306,8 +339,29 @@ class Pipeline:
             first += ("\n\nThe step had stopped to ask the reviewer this question, which the reviewer answered with "
                       f"this fix request instead:\n{skipped_question}")
         messages = [{"role": "user", "content": first}]
-        res = agent.run_agent(self.client, system, messages, tools, ctx.on_event, model=self._fix_model())
+        res = agent.run_agent(self.client, system, messages, tools, ctx.on_event, model=self._fix_model(),
+                              cancel=self._cancel)
         self._fix_loop(step, ctx, system, tools, edit, res, text, 0, was_approved)
+
+    def _claim(self, step, edit) -> bool:
+        """Take the scripts for this fix. While another project's fix holds them the step shows "running" and
+        waits (cancel stops the wait); any other refusal fails the step."""
+        said = False
+        while True:
+            try:
+                edit.start(self._owner(step))
+                return True
+            except ClaimHeld as e:
+                if not said:
+                    said = True
+                    self._status(step, "running", mode="fix", question=None)
+                    self._event(step)("text", {"text": f"Waiting: {e.owner}'s fix is editing the scripts. This fix "
+                                                       "starts when that one is done (one fix at a time)."})
+                if self._cancel.wait(CLAIM_POLL_S):
+                    raise agent.Cancelled() from None
+            except RuntimeError as e:
+                self._status(step, "failed", problems=[f"cannot start a fix: {e}"])
+                return False
 
     def _fix_loop(self, step, ctx, system, tools, edit, res, text, attempt, was_approved, kept=None):
         """kept: the committed edit of this fix ({diff, commit, restart}) once the suite passed; the agent then
@@ -334,7 +388,7 @@ class Pipeline:
                                         f"{outcome.test_output[-3000:]}\nTry a different change, or call finish_step "
                                         "and say plainly why the request is not possible.")
                     res = agent.run_agent(self.client, system, res.messages, tools, ctx.on_event,
-                                          model=self._fix_model())
+                                          model=self._fix_model(), cancel=self._cancel)
                     continue
                 self.lessons.record_failure(step, self.project.name, text, outcome.diff, outcome.test_output)
                 fix_result = {"ok": False, "message": NOT_POSSIBLE, "test_output": outcome.test_output}
@@ -353,7 +407,8 @@ class Pipeline:
                     how += (" These app files only take effect after ProjectBuilder is restarted: "
                             + ", ".join(loaded["restart"]) + "; say so in your summary.")
                 self._reply_to_last(res.messages, LOADED_NOTE.format(commit=outcome.commit, how=how))
-                res = agent.run_agent(self.client, system, res.messages, tools, ctx.on_event, model=self._fix_model())
+                res = agent.run_agent(self.client, system, res.messages, tools, ctx.on_event, model=self._fix_model(),
+                                      cancel=self._cancel)
                 continue
             edit.release()
             problems = self.specs[step].check(ctx)
@@ -368,15 +423,20 @@ class Pipeline:
                 self.project.mark_stale_after(step)
             return
 
+    def _model(self, role: str) -> str:
+        return (self.models or {}).get(role) or agent.model_for(self.client, role)
+
     def _fix_model(self) -> str:
-        return agent.model_for(self.client, "fix")
+        return self._model("fix")
 
     def _propose_lesson(self, fix_text: str, summary: str, on_event=None) -> dict:
         fallback = {"rule": fix_text.strip(), "scope": "project"}
         try:
             txt = agent.complete_text(self.client, "You turn a reviewer's fix into a short reusable rule.",
                                       f"Fix request: {fix_text}\nWhat was done: {summary}\n\n" + LESSON_ASK,
-                                      on_event)
+                                      on_event, model=self._model("step"), cancel=self._cancel)
+        except agent.Cancelled:
+            raise
         except Exception:
             return fallback
         m = re.search(r"\{.*\}", txt, re.S)

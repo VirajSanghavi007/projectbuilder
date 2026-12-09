@@ -175,7 +175,7 @@ def test_provider_choice(env, want):
 
 def test_bad_provider_name_rejected():
     with pytest.raises(ValueError):
-        llm.provider({"PB_PROVIDER": "gemini"})
+        llm.provider({"PB_PROVIDER": "mistral"})
 
 
 def test_cost_from_price_table():

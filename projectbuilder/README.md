@@ -8,7 +8,12 @@ outside calls are the language model API and PVGIS (sun data).
 
 1. Set the API key as a Windows user environment variable (never in a file in this folder):
    - OpenAI (the default): `OPENAI_API_KEY`. Steps run on `gpt-6.2-sol`, fixes on `gpt-6.2-astra`.
-   - Claude instead: `ANTHROPIC_API_KEY` (or `ant auth login`), and `PB_PROVIDER=claude` if both keys are set.
+   - Anthropic: `ANTHROPIC_API_KEY` (or `ant auth login`). Steps and fixes on `claude-opus-5-5`.
+   - Gemini: `GEMINI_API_KEY`. Steps on `gemini-4-neon`, fixes on `gemini-4-carbon` (the Gemini 4 models need a
+     paid Gemini plan; a free-tier key can still use e.g. `gemini-3.5-flash-lite`).
+   - Set any or all three. The header's model button picks the provider and the step and fix models (defaults
+     are marked, "Other model id..." takes any id), either for the open project or as the default for new ones.
+     `PB_PROVIDER=openai|claude|gemini` sets the starting default.
 2. From the `workflow` folder: `python -m projectbuilder` (add `--port 8765` or `--no-browser` if needed).
 3. The page opens at `http://127.0.0.1:8765`. A yellow banner says what is missing (API key, AutoCAD, pyRevit).
 
@@ -38,7 +43,20 @@ their checks, the step 1 builder, verify and gate view, the 3D scene, and the Re
 Today there is one type, `walls_roofs` (houses like Maitri: walls, glass, stone, slabs and pitched roofs). A
 new kind of drawing means adding one module to that folder: nothing else lists the types.
 
+## Batches: several drawings at once
+
+Under **Batch: several drawings** pick several `.dwg`/`.dxf` files. Each gets a row with its project name (from
+the file name) and its own prompt; an empty prompt takes the "prompt for all". **Create and start all** makes one
+project per drawing and starts them all at the same time. They never collide: each has its own folder, worker and
+models, a taken name becomes `name (2)`, Revit runs one job at a time across projects, and a fix that wants to
+edit the scripts while another project's fix holds them waits its turn. The project list shows every project's
+status, models and "batch 2 of 3"; click one to review it. (API: `POST /api/batch`.)
+
 ## Review gates, fixes and lessons
+
+- **Cancel** stops a running step at its next model or tool call (a Revit or AutoCAD call already running ends
+  first) or drops a waiting question; a cancelled fix has its script edits undone. The step shows "Cancelled";
+  **Re-run** starts it again, or request a fix. Cancel is in the action bar and on the step's row.
 
 - **Approve** locks the step and starts the next one. The page moves to the next step.
 - **Re-run** runs the step again from scratch; later steps are marked stale.

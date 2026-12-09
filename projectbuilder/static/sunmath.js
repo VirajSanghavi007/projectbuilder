@@ -140,3 +140,70 @@ export function projectFromHash(hash) {
     return null;
   }
 }
+
+// Agent text (summaries, questions) as safe HTML: "- " lines become bullets, blank lines split paragraphs, a line
+// ending in a colon is a small label, **bold** and `code` work. Everything else is escaped text. A long paragraph
+// with no structure at all gets its first sentence as a lead and the other sentences as bullets.
+export function mdLite(text) {
+  const esc = (s) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  const inline = (s) => esc(s).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "<code>$1</code>");
+  let src = String(text ?? "").trim();
+  let lead = false;
+  if (src.length > 240 && !/\n/.test(src)) {
+    const s = src.split(/(?<=[.!?])\s+(?=[A-Z`*])/);
+    if (s.length > 2) { src = s[0] + "\n" + s.slice(1).map((x) => `- ${x}`).join("\n"); lead = true; }
+  }
+  const out = [];
+  let list = null;
+  const flush = () => { if (list) { out.push(`<ul>${list.join("")}</ul>`); list = null; } };
+  for (const raw of src.split(/\r?\n/)) {
+    const line = raw.trim();
+    const m = line.match(/^(?:[-*]|\d+[.)])\s+(.*)$/);
+    if (m) { (list ||= []).push(`<li>${inline(m[1])}</li>`); continue; }
+    flush();
+    if (!line) continue;
+    const label = /^[^.!?]{1,60}:$/.test(line);
+    out.push(`<p${label ? ' class="label"' : lead ? ' class="lead"' : ""}>${inline(line)}</p>`);
+    lead = false;
+  }
+  flush();
+  return out.join("");
+}
+
+// One word for a whole project in the project list, most urgent first: running, waiting for an answer, at review,
+// failed, cancelled; "approved" once every step is; else pending.
+export function projectStatus(steps) {
+  const all = Object.values(steps || {});
+  for (const st of ["running", "waiting_human", "at_gate", "failed", "cancelled"]) if (all.includes(st)) return st;
+  return all.length && all.every((s) => s === "approved") ? "approved" : "pending";
+}
+
+// The model picker's options for one provider and role: the offered models (the default marked), the picked
+// model added when it is not offered, and "Other..." last. Returns [{value, label}].
+export function modelOptions(choice, role, picked) {
+  const def = choice.defaults[role];
+  const ids = [...choice.models];
+  if (picked && !ids.includes(picked)) ids.push(picked);
+  return [...ids.map((m) => ({ value: m, label: m === def ? `${m} (default)` : m })),
+    { value: "__other", label: "Other model id..." }];
+}
+
+// The batch form's rows as what /api/batch takes: a row's own prompt, else the shared one. Returns
+// {names, prompts} or {error} naming the first drawing that has no prompt.
+export function batchItems(rows, shared) {
+  const names = [], prompts = [];
+  for (const r of rows) {
+    const p = (r.prompt || "").trim() || (shared || "").trim();
+    if (!p) return { error: `${r.file}: write a prompt for it, or a prompt for all` };
+    names.push((r.name || "").trim());
+    prompts.push(p);
+  }
+  if (!rows.length) return { error: "pick one or more drawings" };
+  return { names, prompts };
+}
+
+// A project name from a drawing's file name, as the server makes it (server.name_from_file).
+export function nameFromFile(filename) {
+  const stem = String(filename).replace(/\.[^.]*$/, "").replace(/[^A-Za-z0-9 _.()-]/g, "-");
+  return stem.replace(/^[^A-Za-z0-9]+/, "").slice(0, 72).trimEnd() || "project";
+}

@@ -36,7 +36,7 @@ class FakePipeline:
         FakePipeline.made.append(self)
 
     def __getattr__(self, name):
-        if name in ("run_step", "approve", "rerun", "fix", "answer"):
+        if name in ("run_step", "approve", "rerun", "fix", "answer", "cancel"):
             return lambda *a: (self.calls.append((name, *a)), done())[1]
         raise AttributeError(name)
 

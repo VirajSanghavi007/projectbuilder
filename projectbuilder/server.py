@@ -2,7 +2,10 @@
 
     app = create_app(ROOT, client_factory=..., revit_factory=...)
 
-One Pipeline (one worker thread) per project. Project state is read from state.json on disk (saved atomically
+One Pipeline (one worker thread) per project, so projects run side by side: a batch (POST /api/batch) creates
+several projects from several drawings and prompts at once and starts them all; each keeps its own folder, worker
+and model settings, and the page switches between them. A project's "llm" ({provider, step, fix}) picks its models;
+a project without one follows the app's default (the header picker). Project state is read from state.json on disk (saved atomically
 by the worker), never from the live dict, so a request never races the worker. Events from the pipeline go to
 an EventHub: every open event stream of that project gets them; events sent while no stream is open wait for
 the next one. A step that stops for the reviewer (a question or the gate) also raises a Windows toast.
@@ -11,9 +14,11 @@ the next one. A step that stops for the reviewer (a question or the gate) also r
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import os
 import queue
+import re
 import shutil
 import tempfile
 import threading
@@ -27,11 +32,11 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Streamin
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, field_validator
 
-from projectbuilder import llm
+from projectbuilder import dwgview, llm
 from projectbuilder.activity import activity
 from projectbuilder.code_edit import CodeEdit
 from projectbuilder.lessons import LessonStore
-from projectbuilder.project import STEPS, TITLES, Project, busy_reason, check_name, rename_project, trash_project
+from projectbuilder.project import STEPS, TITLES, Project, _now, busy_reason, check_name, rename_project, trash_project
 from projectbuilder.project import read_state as read_project_state
 from projectbuilder.revit_job import PYREVIT
 from projectbuilder.runner import ROOT as CODE_ROOT
@@ -80,6 +85,10 @@ def notify(title: str, text: str) -> None:
         except Exception:
             pass
     threading.Thread(target=show, daemon=True).start()
+
+
+def _now_stamp() -> str:
+    return _now()
 
 
 class EventHub:
@@ -136,6 +145,12 @@ class TextIn(BaseModel):
         return v
 
 
+class ProviderIn(BaseModel):
+    provider: str
+    step: str | None = None
+    fix: str | None = None
+
+
 class RenameIn(BaseModel):
     name: str
 
@@ -150,8 +165,43 @@ class LessonIn(BaseModel):
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
 FIX_UNDONE = ("the fix was interrupted: its unverified script edits were undone "
               "(tools/, dynamo/, projectbuilder/, tests/)")
-NO_LLM = ("The language model cannot be reached: set OPENAI_API_KEY (or ANTHROPIC_API_KEY with PB_PROVIDER=claude) "
+NO_LLM = ("The language model cannot be reached: set OPENAI_API_KEY, ANTHROPIC_API_KEY or GEMINI_API_KEY "
           "as a Windows user environment variable, then restart ProjectBuilder")
+MAX_BATCH = 50
+
+
+def name_from_file(filename: str) -> str:
+    """A project name from a drawing's file name: characters a name cannot have become '-'."""
+    stem = re.sub(r"[^A-Za-z0-9 _.()-]", "-", Path(filename).stem)
+    stem = re.sub(r"^[^A-Za-z0-9]+", "", stem)[:72].rstrip()
+    return stem or "project"
+
+
+def unique_name(base: str, taken: set[str]) -> str:
+    """base, or base (2), base (3)... whichever is not in taken (compared ignoring case, as Windows does)."""
+    low = {t.lower() for t in taken}
+    if base.lower() not in low:
+        return base
+    i = 2
+    while f"{base} ({i})".lower() in low:
+        i += 1
+    return f"{base} ({i})"
+
+
+def _takes_provider(factory) -> bool:
+    try:
+        return bool(inspect.signature(factory).parameters)
+    except (TypeError, ValueError):
+        return False
+
+
+def busy_for_llm(state: dict) -> str | None:
+    """Why this project's model cannot change now (a transcript is in one provider's format), or None."""
+    for step in STEPS:
+        if (state["steps"].get(step) or {}).get("status") in ("running", "waiting_human"):
+            return (f"step {TITLES[step]!r} of {state['name']!r} is running or waiting for an answer; change the "
+                    "model when no step is in progress (or cancel it)")
+    return None
 
 
 def _recover_fix(projects_dir: Path, code_root: Path) -> None:
@@ -198,17 +248,44 @@ def create_app(root: Path, client_factory, revit_factory, pipeline_factory=Pipel
                 except (OSError, ValueError, KeyError):
                     pass                          # a broken project folder must not stop the app from starting
     _recover_fix(projects_dir, Path(code_root))
-    lock = threading.Lock()
+    lock = threading.RLock()
+    create_lock = threading.Lock()
     pipelines: dict[str, object] = {}
     shared: dict[str, object] = {}
+    clients: dict[str, object] = {}       # one client per provider
+    default_models: dict[str, dict] = {}  # provider -> {step, fix} picked in the header (else llm.DEFAULTS)
     health_llm: dict[str, object] = {}
+    by_provider = _takes_provider(client_factory)
 
     # ---------- helpers ----------
-    def client():
+    def default_provider() -> str:
+        try:
+            return llm.provider()
+        except ValueError:
+            return "unknown"
+
+    def default_settings() -> dict:
+        prov = default_provider()
+        prov = prov if prov in llm.PROVIDERS else "openai"
+        return {"provider": prov, **(default_models.get(prov) or llm.DEFAULTS[prov])}
+
+    def settings_of(state: dict) -> dict:
+        return state.get("llm") or default_settings()
+
+    def client_of(prov: str):
         with lock:
-            if "client" not in shared:
-                shared["client"] = client_factory()
-            return shared["client"]
+            if prov not in clients:
+                clients[prov] = client_factory(prov) if by_provider else client_factory()
+            return clients[prov]
+
+    def client():
+        return client_of(default_settings()["provider"])
+
+    def wire(p, state: dict) -> None:
+        """Point a project's pipeline at its provider's client and its models."""
+        st = settings_of(state)
+        p.client = client_of(st["provider"])
+        p.models = {"step": st["step"], "fix": st["fix"]}
 
     def project_root(name: str) -> Path:
         try:
@@ -234,14 +311,14 @@ def create_app(root: Path, client_factory, revit_factory, pipeline_factory=Pipel
             if name not in pipelines:
                 # Project.open turns a step left "running" by a crash into "failed"; that is only safe here,
                 # before this project has a worker.
-                if "client" not in shared:
-                    try:
-                        shared["client"] = client_factory()
-                    except Exception as e:     # no API key: say what to set instead of a bare 500
-                        raise HTTPException(503, f"{NO_LLM} ({type(e).__name__}: {e})") from None
-                c = shared["client"]
+                proj = Project.open(r)
+                try:
+                    c = client_of(settings_of(proj.state)["provider"])
+                except Exception as e:     # no API key: say what to set instead of a bare 500
+                    raise HTTPException(503, f"{NO_LLM} ({type(e).__name__}: {e})") from None
                 rv = shared["revit"] = shared["revit"] if "revit" in shared else revit_factory()
-                pipelines[name] = pipeline_factory(Project.open(r), c, lessons, rv, on_event_for(name))
+                pipelines[name] = pipeline_factory(proj, c, lessons, rv, on_event_for(name))
+                wire(pipelines[name], proj.state)
             return pipelines[name]
 
     def act(name: str, step: str, method: str, *args):
@@ -294,19 +371,66 @@ def create_app(root: Path, client_factory, revit_factory, pipeline_factory=Pipel
     # ---------- health ----------
     @app.get("/api/health")
     def health():
-        try:
-            prov = llm.provider()
-        except ValueError:
-            prov = "unknown"
+        prov = default_provider()
+        st = default_settings()
         if "ok" not in health_llm:
             try:
-                client().models.retrieve(llm.model_for("step", prov if prov != "unknown" else "openai"))
+                m = client().models
+                if hasattr(m, "retrieve"):
+                    m.retrieve(st["step"])
+                else:                       # Gemini
+                    m.get(model=st["step"])
                 health_llm["ok"] = prov != "unknown"
             except Exception:
                 health_llm["ok"] = False
-        models = ({r: llm.model_for(r, prov) for r in llm.ROLES} if prov != "unknown" else {})
-        return {"llm": health_llm["ok"], "provider": prov, "models": models, "accoreconsole": Path(ACCORECONSOLE).is_file(),
-                "pyrevit": Path(PYREVIT).is_file()}
+        models = {r: st[r] for r in llm.ROLES} if prov != "unknown" else {}
+        return {"llm": health_llm["ok"], "provider": prov, "models": models, "choices": llm.choices(),
+                "accoreconsole": Path(ACCORECONSOLE).is_file(), "pyrevit": Path(PYREVIT).is_file()}
+
+    @app.post("/api/provider")
+    def set_provider(body: ProviderIn):
+        """The app's default model (provider, step and fix model), from the page's header. New projects take it,
+        and so do projects that never picked their own."""
+        st = checked_settings(body.provider, body.step, body.fix)
+        # A step in the middle of a run, or waiting for an answer, keeps its transcript in one provider's format.
+        for d in (sorted(projects_dir.iterdir()) if projects_dir.is_dir() else []):
+            if (d / "state.json").is_file():
+                s = read_state(d)
+                why = None if s.get("llm") else busy_for_llm(s)
+                if why:
+                    raise HTTPException(409, why)
+        with lock:
+            previous = os.environ.get("PB_PROVIDER")
+            os.environ["PB_PROVIDER"] = st["provider"]
+            old = clients.pop(st["provider"], None)
+            try:
+                client_of(st["provider"])
+            except Exception as e:
+                if previous is None:
+                    os.environ.pop("PB_PROVIDER", None)
+                else:
+                    os.environ["PB_PROVIDER"] = previous
+                if old is not None:
+                    clients[st["provider"]] = old
+                raise HTTPException(503, f"{NO_LLM} ({type(e).__name__}: {e})") from None
+            if not by_provider:          # one factory for every provider: its client follows PB_PROVIDER
+                clients.clear()
+                client_of(st["provider"])
+            default_models[st["provider"]] = {"step": st["step"], "fix": st["fix"]}
+            health_llm.clear()
+            for p in pipelines.values():      # a project with its own models keeps them (wire reads them)
+                wire(p, p.project.state)
+        return health()
+
+    def checked_settings(provider: str, step: str | None, fix: str | None) -> dict:
+        try:
+            st = llm.settings(provider, step, fix)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        if not llm.has_key(provider):
+            raise HTTPException(400, f"{llm.LABELS[provider]} is not set up: save {llm.KEY_FOR[provider]} "
+                                     "in your Windows user variables and restart ProjectBuilder")
+        return st
 
     # ---------- projects ----------
     @app.get("/api/projects")
@@ -317,24 +441,112 @@ def create_app(root: Path, client_factory, revit_factory, pipeline_factory=Pipel
         for d in sorted(projects_dir.iterdir()):
             if (d / "state.json").is_file():
                 s = read_state(d)
-                out.append({"name": s["name"], "created": s.get("created"),
+                out.append({"name": s["name"], "created": s.get("created"), "batch": s.get("batch"),
+                            "llm": settings_of(s), "own_llm": bool(s.get("llm")),
                             "steps": {k: v["status"] for k, v in s["steps"].items()}})
         return out
 
+    def form_settings(provider: str, step_model: str, fix_model: str) -> dict | None:
+        """A project's own model settings from a form, or None (follow the app default) when no provider."""
+        return checked_settings(provider, step_model, fix_model) if provider.strip() else None
+
+    def save_upload(up: UploadFile, folder: Path) -> Path:
+        src = folder / Path((up.filename or "").replace("\\", "/")).name
+        with open(src, "wb") as f:
+            shutil.copyfileobj(up.file, f)
+        return src
+
     @app.post("/api/projects")
-    def create_project(name: str = Form(...), prompt: str = Form(...), dwg: UploadFile = File(...)):
+    def create_project(name: str = Form(...), prompt: str = Form(...), dwg: UploadFile = File(...),
+                       provider: str = Form(""), step_model: str = Form(""), fix_model: str = Form("")):
         filename = Path(dwg.filename or "").name
         if Path(filename).suffix.lower() not in DRAWING_SUFFIXES:
             raise HTTPException(400, "the drawing must be a .dwg or .dxf file")
+        own = form_settings(provider, step_model, fix_model)
         with tempfile.TemporaryDirectory() as tmp:
-            src = Path(tmp) / filename
-            with open(src, "wb") as f:
-                shutil.copyfileobj(dwg.file, f)
+            src = save_upload(dwg, Path(tmp))
             try:
-                p = Project.create(projects_dir, name, src, prompt)
-            except ValueError as e:
+                with create_lock:
+                    p = Project.create(projects_dir, name, src, prompt, llm=own)
+            except (ValueError, FileExistsError) as e:
                 raise HTTPException(400, str(e)) from None
         return p.state
+
+    @app.post("/api/batch")
+    def create_batch(dwgs: list[UploadFile] = File(...), prompts: list[str] = Form(...),
+                     names: list[str] | None = Form(None), provider: str = Form(""), step_model: str = Form(""),
+                     fix_model: str = Form(""), start: bool = Form(True)):
+        """Several drawings, each with its own prompt (or one prompt for all), become one project each and all
+        start at once. Names come from the form or the file names; a taken name gets " (2)" and so on, so no
+        project of the batch can overwrite another or an existing one. Everything is checked before any project
+        is made."""
+        n = len(dwgs)
+        if not 1 <= n <= MAX_BATCH:
+            raise HTTPException(400, f"a batch takes 1 to {MAX_BATCH} drawings")
+        if len(prompts) not in (1, n):
+            raise HTTPException(400, f"give one prompt per drawing ({n}) or one prompt for all")
+        prompts = prompts * n if len(prompts) == 1 else prompts
+        names = names or []
+        if names and len(names) != n:
+            raise HTTPException(400, f"give one name per drawing ({n}) or none")
+        wanted = []
+        for i, up in enumerate(dwgs):
+            fn = Path((up.filename or "").replace("\\", "/")).name
+            if Path(fn).suffix.lower() not in DRAWING_SUFFIXES:
+                raise HTTPException(400, f"{fn or 'file ' + str(i + 1)}: the drawing must be a .dwg or .dxf file")
+            if not prompts[i].strip():
+                raise HTTPException(400, f"{fn}: the prompt is empty")
+            name = (names[i].strip() if names else "") or name_from_file(fn)
+            try:
+                check_name(name)
+            except ValueError as e:
+                raise HTTPException(400, f"{fn}: {e}") from None
+            wanted.append(name)
+        own = form_settings(provider, step_model, fix_model)
+        batch_id = _now_stamp()
+        made = []
+        with tempfile.TemporaryDirectory() as tmp, create_lock:
+            taken = {d.name for d in projects_dir.iterdir()} if projects_dir.is_dir() else set()
+            for i, up in enumerate(dwgs):
+                folder = Path(tmp) / str(i)
+                folder.mkdir()
+                src = save_upload(up, folder)
+                name = unique_name(wanted[i], taken)
+                taken.add(name)
+                p = Project.create(projects_dir, name, src, prompts[i], llm=own,
+                                   batch={"id": batch_id, "index": i + 1, "of": n})
+                made.append(p.state["name"])
+        out = []
+        for name in made:
+            item = {"name": name, "started": False}
+            if start:
+                try:
+                    pipeline(name).run_step(STEPS[0])
+                    item["started"] = True
+                except HTTPException as e:
+                    item["error"] = e.detail
+            out.append(item)
+        return {"batch": batch_id, "projects": out}
+
+    @app.put("/api/projects/{name}/llm")
+    def set_project_llm(name: str, body: ProviderIn):
+        """This project's own models (provider, step, fix). Refused while one of its steps runs or waits."""
+        r = project_root(name)
+        st = checked_settings(body.provider, body.step, body.fix)
+        why = busy_for_llm(read_state(r))
+        if why:
+            raise HTTPException(409, why)
+        with lock:
+            p = pipelines.get(name)
+            proj = p.project if p is not None else Project.open(r)
+            proj.state["llm"] = st
+            proj.save()
+            if p is not None:
+                try:
+                    wire(p, proj.state)
+                except Exception as e:
+                    raise HTTPException(503, f"{NO_LLM} ({type(e).__name__}: {e})") from None
+        return read_state(r)
 
     @app.get("/api/projects/{name}")
     def get_project(name: str):
@@ -419,6 +631,16 @@ def create_app(root: Path, client_factory, revit_factory, pipeline_factory=Pipel
             raise HTTPException(404, "not found")
         return FileResponse(target)
 
+    @app.get("/api/projects/{name}/source-drawing")
+    def source_drawing(name: str):
+        """The project's input drawing as an SVG (cached), for the page's Drawing view."""
+        r = project_root(name)
+        try:
+            svg = dwgview.source_svg(r)
+        except Exception as e:      # no AutoCAD, a drawing ezdxf cannot read, ...
+            raise HTTPException(503, f"Could not draw the source drawing ({type(e).__name__}: {e})") from None
+        return FileResponse(svg, media_type="image/svg+xml")
+
     @app.get("/api/projects/{name}/activity")
     def step_activity(name: str, step: str):
         if step not in STEPS:
@@ -435,6 +657,10 @@ def create_app(root: Path, client_factory, revit_factory, pipeline_factory=Pipel
     @app.post("/api/projects/{name}/steps/{step}/approve")
     def approve(name: str, step: str):
         return act(name, step, "approve")
+
+    @app.post("/api/projects/{name}/steps/{step}/cancel")
+    def cancel(name: str, step: str):
+        return act(name, step, "cancel")
 
     @app.post("/api/projects/{name}/steps/{step}/rerun")
     def rerun(name: str, step: str):

@@ -37,6 +37,7 @@ export class Viewer {
     this.scene.add(this.sunMarker);
     this.framedDome = false;
     this.showDome = true;
+    this.dark = false;
     this.ground = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.ShadowMaterial({ opacity: 0.25 }));
     this.ground.rotation.x = -Math.PI / 2;
     this.ground.receiveShadow = true;
@@ -195,7 +196,7 @@ export class Viewer {
     g.font = "bold 44px sans-serif";
     g.textAlign = "center";
     g.textBaseline = "middle";
-    g.fillStyle = text === "N" ? "#c0392b" : "#374151";
+    g.fillStyle = text === "N" ? "#e0614f" : this.dark ? "#d5dcd8" : "#374151";
     g.fillText(text, 32, 34);
     const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false }));
     s.position.copy(pos);
@@ -226,6 +227,13 @@ export class Viewer {
     }
     this.dome.visible = this.showDome;
     this.scene.add(this.dome);
+  }
+
+  // Dark mode: a dark backdrop and light compass letters.
+  setTheme(dark) {
+    this.dark = dark;
+    this.scene.background = new THREE.Color(dark ? 0x1b211e : 0xe9ede6);
+    this.drawDome();
   }
 
   // The dome and the sun marker can be hidden; the sun light and its shadows stay.

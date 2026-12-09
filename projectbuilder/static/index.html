@@ -4,6 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ProjectBuilder</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Crect%20width%3D%2224%22%20height%3D%2224%22%20rx%3D%226%22%20fill%3D%22%232c5f4a%22/%3E%3Cg%20fill%3D%22none%22%20stroke%3D%22%23ffffff%22%20stroke-width%3D%221.700%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M12%204%2019.500%207.750%2012%2011.500%204.500%207.750Z%22/%3E%3Cpath%20d%3D%22M8.250%205.900%2015.750%209.600M15.750%205.900%208.250%209.600%22/%3E%3Cpath%20d%3D%22M4.500%2012%2012%2015.750%2019.500%2012%22/%3E%3Cpath%20d%3D%22M4.500%2016.250%2012%2020%2019.500%2016.250%22/%3E%3C/g%3E%3C/svg%3E">
+  <script>document.documentElement.dataset.theme = localStorage.getItem("pb-theme") ||
+    (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");</script>
   <link rel="stylesheet" href="/static/style.css">
   <script type="importmap">
   {
@@ -17,13 +20,27 @@
 </head>
 <body>
   <header>
-    <div class="brand"><span class="logo" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 3 20 7.5v9L12 21l-8-4.500v-9z"/><path d="M12 12 20 7.5M12 12v9M12 12 4 7.5"/></svg></span><h1>ProjectBuilder</h1></div>
+    <div class="brand"><span class="logo" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.700" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4 19.500 7.750 12 11.500 4.500 7.750Z"/><path d="M8.250 5.900 15.750 9.600M15.750 5.900 8.250 9.600"/><path d="M4.500 12 12 15.750 19.500 12"/><path d="M4.500 16.250 12 20 19.500 16.250"/></svg></span><h1>ProjectBuilder</h1></div>
     <span class="vsep"></span>
     <span class="sub">Studio workspace</span>
     <span class="spacer"></span>
     <span id="run-pill" class="pill" hidden></span>
-    <span id="llm-info" class="pill"></span>
+    <div class="menu" id="llm-menu">
+      <button class="pill pick-btn" id="llm-info" title="Which AI models run the steps" aria-haspopup="true" aria-expanded="false"><span id="llm-label">AI model</span><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+      <div class="menu-list llm-pop" id="llm-pop" hidden>
+        <p class="hint" id="llm-scope"></p>
+        <label>Provider <select id="provider" aria-label="AI model provider"></select></label>
+        <label>Step model <select id="step-model" aria-label="Model for the steps"></select></label>
+        <label>Fix model <select id="fix-model" aria-label="Model for fixes (script edits)"></select></label>
+        <p class="hint">Defaults are marked. A project keeps its models while a step runs.</p>
+        <button id="llm-project" class="wide">Use for this project</button>
+        <button id="llm-default" class="outline wide">Make default for new projects</button>
+        <p class="error" id="llm-error"></p>
+      </div>
+    </div>
     <span id="project-cost" class="pill" hidden></span>
+    <button class="icon" id="theme-toggle" title="Switch between light and dark" aria-label="Switch between light and dark">
+      <svg id="theme-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></svg></button>
   </header>
   <div id="health" class="banner" hidden></div>
 
@@ -43,6 +60,16 @@
               placeholder="What is this building, where is it, what should the BIPV cover?"></textarea></label>
             <button type="submit" class="outline wide">Create and start</button>
             <p class="error" id="new-error"></p>
+          </form>
+          <form id="new-batch">
+            <h3>Batch: several drawings</h3>
+            <p class="hint">Each drawing becomes its own project and they all start at once. Pick any of them in the list above to review it.</p>
+            <label>CAD drawings (.dwg or .dxf) <input name="dwgs" id="batch-files" type="file" accept=".dwg,.dxf" multiple required></label>
+            <label>Prompt for all (optional) <textarea id="batch-shared" rows="2"
+              placeholder="Used for every drawing whose own prompt is empty"></textarea></label>
+            <ol id="batch-rows"></ol>
+            <button type="submit" class="outline wide" id="batch-submit">Create and start all</button>
+            <p class="error" id="batch-error"></p>
           </form>
           <form id="upload-input" hidden>
             <h3>Project inputs</h3>
@@ -66,12 +93,13 @@
         <div class="seg" role="tablist" aria-label="View">
           <button id="view-3d" class="active" role="tab">3D model</button>
           <button id="view-plan" role="tab">Plan</button>
+          <button id="view-dwg" role="tab" title="The drawing as the architect sent it">Drawing</button>
         </div>
         <span class="spacer"></span>
         <label class="tool">Colour
           <select id="color-mode">
-            <option value="kind">by component kind</option>
-            <option value="yield">by kWh per kWp</option>
+            <option value="kind">Component</option>
+            <option value="yield">kWh per kWp</option>
           </select>
         </label>
         <button class="icon" id="reset-view" title="Reset the view" aria-label="Reset the view">
@@ -82,6 +110,8 @@
       <div class="stage">
         <div id="viewer"></div>
         <img id="plan" alt="Cleaned plan" hidden>
+        <div id="dwg" hidden><img id="dwg-img" alt="Source drawing" draggable="false"><p id="dwg-msg" class="hint"></p>
+          <span class="dwg-help hint">Drag to pan &middot; scroll to zoom &middot; double-click to fit</span></div>
         <div class="stage-title">
           <div class="eyebrow" id="stage-eyebrow">No project open</div>
           <div class="big" id="stage-title">Open or create a project</div>
@@ -127,7 +157,7 @@
           <p id="now" class="state-row" hidden><span class="spin" aria-hidden="true"></span><span id="now-text"></span><span id="now-time"></span></p>
           <div id="gate">
             <div class="gate-head"><h3 id="gate-title"></h3><span id="gate-usage" class="pill soft"></span></div>
-            <p id="gate-summary"></p>
+            <div id="gate-summary" class="rich"></div>
             <div id="gate-metrics"></div>
             <div id="gate-charts"></div>
             <ul id="gate-problems" class="problems"></ul>
@@ -140,7 +170,7 @@
 
             <div id="question" hidden>
               <h4>The agent asks</h4>
-              <p id="question-text"></p>
+              <div id="question-text" class="rich"></div>
               <textarea id="answer-text" rows="3" placeholder="Your answer"></textarea>
               <button id="send-answer">Send answer</button>
               <p id="question-skip" class="hint" hidden>Or skip the question: describe a fix below and press Apply fix. The fixer can change the scripts; the step cannot.</p>
@@ -173,6 +203,7 @@
         <div class="dock" id="dock">
           <div class="actions">
             <button id="approve" class="primary" disabled><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.200" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5 9-10"/></svg> Approve &amp; continue</button>
+            <button id="cancel-step" class="outline danger" disabled title="Stop this step"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.200" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6M15 9l-6 6"/></svg> Cancel</button>
             <button id="rerun" class="outline" disabled><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.700M3 4v5h5"/></svg> Re-run</button>
           </div>
           <div class="fix">

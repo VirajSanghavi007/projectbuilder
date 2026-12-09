@@ -49,6 +49,7 @@ STATUS_TEXT = {
     "at_gate": "Finished: ready for your review",
     "waiting_human": "Stopped: it has a question for you",
     "failed": "Failed",
+    "cancelled": "Cancelled by you",
     "approved": "Approved",
 }
 RUN_MODES = ("run", "fix")

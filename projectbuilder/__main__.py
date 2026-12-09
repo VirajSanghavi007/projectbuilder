@@ -23,7 +23,7 @@ def build_app():
     from projectbuilder.revit_job import RevitRunner
     from projectbuilder.server import ROOT, create_app
     root = Path(os.environ.get("PB_ROOT") or ROOT)
-    return create_app(root, client_factory=lambda: llm.client_for(llm.provider()),
+    return create_app(root, client_factory=llm.client_for,
                       revit_factory=lambda: RevitRunner(ROOT))
 
 
