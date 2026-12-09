@@ -343,3 +343,15 @@ def test_apply_fix_works_while_a_step_asks_a_question():
     js = (STATIC / "app.js").read_text(encoding="utf-8")
     assert 'id="question-skip"' in html
     assert 's.status === "waiting_human" && s.mode !== "fix"' in js and "|| asking" in js
+
+
+@node
+@pytest.mark.parametrize("hash_,expect", [("#project=yugee-run", "yugee-run"), ("#project=Yugee%20Run2", "Yugee Run2"),
+                                          ("", None), ("#other=x", None), ("#project=", None), ("#project=%E0%A4", None)])
+def test_project_from_hash(hash_, expect):
+    assert run_node(f"return m.projectFromHash({json.dumps(hash_)});") == expect
+
+
+def test_page_opens_the_project_named_in_the_link():
+    js = (STATIC / "app.js").read_text(encoding="utf-8")
+    assert "projectFromHash(location.hash)" in js and "if (name) openProject(name)" in js

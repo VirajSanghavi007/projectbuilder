@@ -129,3 +129,14 @@ export function money(usd) {
   if (!usd) return "$0.00";
   return usd < 0.01 ? "under $0.01" : `$${usd.toFixed(2)}`;
 }
+
+// The project named in a link like "#project=yugee-run%202", or null.
+export function projectFromHash(hash) {
+  const m = /^#project=(.+)$/.exec(hash || "");
+  if (!m) return null;
+  try {
+    return decodeURIComponent(m[1]);
+  } catch {
+    return null;
+  }
+}

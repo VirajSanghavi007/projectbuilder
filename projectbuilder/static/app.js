@@ -1,6 +1,6 @@
 // The page: project list, steps and the review gate, lessons tab. State is re-fetched on every event.
 import { Viewer } from "./viewer.js";
-import { barLayout, elapsed, money, nextStep, versioned } from "./sunmath.js";
+import { barLayout, elapsed, money, nextStep, projectFromHash, versioned } from "./sunmath.js";
 
 const STEPS = ["drawing", "model", "bipv", "sun", "costing"];
 const TITLES = { drawing: "1. Read + clean drawing", model: "2. 3D model", bipv: "3. BIPV components",
@@ -399,4 +399,8 @@ wireGate();
 wireForms();
 wireTabs();
 health();
-loadProjects();
+loadProjects().then(() => {
+  // A link like /#project=yugee-run opens that project (autorun.py sends the browser there).
+  const name = projectFromHash(location.hash);
+  if (name) openProject(name);
+});
