@@ -114,7 +114,10 @@ def check(ctx: StepContext) -> list[str]:
     if rows is None:
         return problems + ["no yields.json: run compute_yields"]
     have = {r["surface"] for r in rows}
-    panels = _read_json(ctx.project.step_dir("bipv") / "panels.json", [])
+    pj = ctx.project.step_dir("bipv") / "panels.json"
+    if pj.is_file() and (d / "yields.json").stat().st_mtime < pj.stat().st_mtime:
+        problems.append("yields.json is older than bipv/panels.json: run compute_yields again")
+    panels = _read_json(pj, [])
     missing = sorted({p["surface"] for p in panels} - have)
     problems += [f"surface {s} has panels but no yield row: run compute_yields again" for s in missing]
     return problems

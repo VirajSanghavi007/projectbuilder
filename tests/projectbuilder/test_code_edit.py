@@ -112,3 +112,114 @@ def test_run_tests_tool_uses_selector(repo):
     ce.start()
     out = tools_of(ce)["run_tests"]({"selector": "tests/test_a.py"})
     assert seen == ["tests/test_a.py"] and "passed: True" in out
+
+
+# Final review #1: NTFS ignores case and strips trailing dots and spaces, so a write that only looks new reaches
+# the committed test; a new conftest.py or helper module could switch off the whole suite.
+@pytest.mark.parametrize("path", ["tests/TEST_A.py", "tests/Test_a.PY", "tests/test_a.py.", "tests/test_a.py ",
+                                  "tests/test_a.py. ", "tests/conftest.py", "tests/sub/conftest.py",
+                                  "tests/helpers.py", "tests/__init__.py", "tests/test_x.txt"])
+def test_write_that_reaches_an_existing_test_or_is_not_a_new_test_file_is_refused(repo, path):
+    ce, t = make(repo)
+    before = (repo / "tests" / "test_a.py").read_bytes()
+    with pytest.raises(PermissionError):
+        t["write_file"]({"path": path, "content": "def test_x(): pass\n"})
+    assert (repo / "tests" / "test_a.py").read_bytes() == before
+    assert not ce.changed()
+
+
+@pytest.mark.parametrize("path", ["tests/TEST_A.py", "tests/test_a.py."])
+def test_replace_that_reaches_an_existing_test_is_refused(repo, path):
+    ce, t = make(repo)
+    with pytest.raises(PermissionError):
+        t["replace_in_file"]({"path": path, "old": "pass", "new": "assert 0"})
+    assert not ce.changed()
+
+
+def test_an_untracked_test_already_on_disk_is_not_overwritten(repo):
+    (repo / "tests" / "test_local.py").write_text("def test_l(): pass\n", encoding="utf-8")
+    ce = CodeEdit(repo, run_tests=lambda root: TestRun(True, ""), git_identity=("t", "t@t"))
+    t = tools_of(ce)
+    with pytest.raises(PermissionError):
+        t["write_file"]({"path": "tests/TEST_LOCAL.py", "content": "x"})
+
+
+def test_the_agent_may_rewrite_its_own_new_test_file_in_any_case(repo):
+    ce, t = make(repo)
+    t["write_file"]({"path": "tests/sub/test_new_fix.py", "content": "def test_y(): pass\n"})
+    t["write_file"]({"path": "tests/sub/test_new_fix.py", "content": "def test_y(): assert 1\n"})
+    t["replace_in_file"]({"path": "tests/sub/TEST_NEW_FIX.py", "old": "assert 1", "new": "assert 2"})
+    assert (repo / "tests" / "sub" / "test_new_fix.py").read_text() == "def test_y(): assert 2\n"
+
+
+@pytest.mark.parametrize("path", ["tools/a.py.", "tools/a.py ", "tools/b /c.py"])
+def test_names_ending_in_a_dot_or_space_are_refused_everywhere(repo, path):
+    ce, t = make(repo)
+    with pytest.raises(PermissionError):
+        t["write_file"]({"path": path, "content": "X = 3\n"})
+    assert (repo / "tools" / "a.py").read_text() == "X = 1\n"
+
+
+def test_a_new_test_is_read_only_once_committed(repo):
+    ce, t = make(repo, passed=True)
+    t["write_file"]({"path": "tests/test_new_fix.py", "content": "def test_y(): pass\n"})
+    assert ce.finish("fix: add test").kept
+    with pytest.raises(PermissionError):
+        t["write_file"]({"path": "tests/test_new_fix.py", "content": "def test_y(): assert 0\n"})
+
+
+# Final review #6: fixes edit the live tree, so one fix at a time across projects, and a crashed fix is undone.
+def test_only_one_fix_holds_the_scripts_at_a_time(repo):
+    a = CodeEdit(repo, run_tests=lambda root: TestRun(True, ""), git_identity=("t", "t@t"))
+    a.start("p1/model")
+    b = CodeEdit(repo, run_tests=lambda root: TestRun(True, ""), git_identity=("t", "t@t"))
+    with pytest.raises(RuntimeError, match="p1/model"):
+        b.start("p2/drawing")                       # tree is clean, but p1's fix owns the scripts
+    b.start("p1/model")                              # the same fix (an answer after a restart) may go on
+    a.release()
+    b.start("p2/drawing")
+    assert CodeEdit.claim_owner(repo) == "p2/drawing"
+    assert not (repo / "tools" / ".projectbuilder-fix").exists() and git(repo, "status", "--porcelain") == ""
+
+
+def test_abort_reverts_only_the_owners_edits(repo):
+    ce, t = make(repo)                               # make() starts without an owner: no claim
+    assert CodeEdit.claim_owner(repo) is None
+    ce.start("p1/model")
+    t["replace_in_file"]({"path": "tools/a.py", "old": "X = 1", "new": "X = 9"})
+    CodeEdit(repo).abort("p2/model")                 # not the owner: nothing happens
+    assert (repo / "tools" / "a.py").read_text() == "X = 9\n" and CodeEdit.claim_owner(repo) == "p1/model"
+    CodeEdit(repo).abort("p1/model")
+    assert (repo / "tools" / "a.py").read_text() == "X = 1\n" and CodeEdit.claim_owner(repo) is None
+
+
+def test_recover_undoes_an_interrupted_fix_unless_it_waits_for_an_answer(repo):
+    ce, t = make(repo)
+    ce.start("p1/model")
+    t["write_file"]({"path": "tools/new.py", "content": "Y = 1\n"})
+    assert CodeEdit.recover(repo, keep=lambda owner: True) is None          # waiting for the human: kept
+    assert (repo / "tools" / "new.py").exists() and CodeEdit.claim_owner(repo) == "p1/model"
+    assert CodeEdit.recover(repo, keep=lambda owner: False) == "p1/model"
+    assert not (repo / "tools" / "new.py").exists() and CodeEdit.claim_owner(repo) is None
+    assert CodeEdit.recover(repo, keep=lambda owner: False) is None
+
+
+def test_a_committed_test_missing_from_disk_is_still_read_only_in_any_case(repo):
+    (repo / "tests" / "test_Big.py").write_text("def test_b(): pass\n", encoding="utf-8")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "add", "-A")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "big")
+    (repo / "tests" / "test_Big.py").unlink()                   # gone from disk, still in HEAD
+    ce = CodeEdit(repo, run_tests=lambda root: TestRun(True, ""), git_identity=("t", "t@t"))
+    t = tools_of(ce)
+    for path in ("tests/test_Big.py", "tests/test_big.py"):
+        with pytest.raises(PermissionError):
+            t["write_file"]({"path": path, "content": "def test_b(): assert 1\n"})
+
+
+def test_the_fix_that_holds_the_scripts_may_start_again_over_its_own_edits(repo):
+    a = CodeEdit(repo, run_tests=lambda root: TestRun(True, ""), git_identity=("t", "t@t"))
+    a.start("p1/model")
+    tools_of(a)["replace_in_file"]({"path": "tools/a.py", "old": "X = 1", "new": "X = 5"})
+    CodeEdit(repo).start("p1/model")                             # its own edits do not block it
+    with pytest.raises(RuntimeError, match="p1/model"):
+        CodeEdit(repo).start("p2/model")

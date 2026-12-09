@@ -81,8 +81,17 @@ class Pipeline:
             try:
                 fn(*args)
             except Exception as e:   # never leave a step stuck in "running"
+                if self.project.step(step).get("mode") == "fix":    # undo a crashed fix's unverified edits
+                    try:
+                        self.code_edit_factory(self.root).abort(self._owner(step))
+                    except Exception as e2:
+                        e = RuntimeError(f"{e}; its script edits could not be undone either: {e2}")
                 self._status(step, "failed", problems=[f"internal error: {type(e).__name__}: {e}"])
         return self._pool.submit(job)
+
+    def _owner(self, step: str) -> str:
+        """Who holds the scripts during a fix (code_edit's claim)."""
+        return f"{self.project.name}/{step}"
 
     def _event(self, step: str):
         def on(kind, data):
@@ -269,7 +278,7 @@ class Pipeline:
         st = self.project.step(step)
         edit = self.code_edit_factory(self.root)
         try:
-            edit.start()
+            edit.start(self._owner(step))
         except RuntimeError as e:
             self._status(step, "failed", problems=[f"cannot start a fix: {e}"])
             return
@@ -300,6 +309,7 @@ class Pipeline:
             if res.status == "failed":
                 if edit.changed():
                     edit.revert()
+                edit.release()
                 self._status(step, "failed", problems=[res.summary])
                 return
             outcome = edit.finish(f"fix({step}): {text}") if edit.changed() else None
@@ -317,6 +327,7 @@ class Pipeline:
                 fix_result = {"ok": False, "message": NOT_POSSIBLE, "test_output": outcome.test_output}
                 if kept:
                     fix_result["kept_commit"] = kept["commit"]
+                edit.release()
                 self._to_gate(step, ctx, res.summary, self.specs[step].check(ctx), fix_result=fix_result,
                               proposed_lesson=None)
                 return
@@ -331,6 +342,7 @@ class Pipeline:
                 self._reply_to_last(res.messages, LOADED_NOTE.format(commit=outcome.commit, how=how))
                 res = agent.run_agent(self.client, system, res.messages, tools, ctx.on_event, model=self._fix_model())
                 continue
+            edit.release()
             problems = self.specs[step].check(ctx)
             fix_result = {"ok": True, "diff": kept["diff"] if kept else ""}
             if kept:

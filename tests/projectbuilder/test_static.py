@@ -8,7 +8,8 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
+from fakes import local_client
+from fastapi.testclient import TestClient  # noqa: F401
 
 from projectbuilder import server
 
@@ -82,7 +83,7 @@ def test_app_listens_to_the_event_stream_and_refetches():
 
 
 def test_static_is_served(tmp_path):
-    c = TestClient(server.create_app(tmp_path, client_factory=lambda: None, revit_factory=lambda: None,
+    c = local_client(server.create_app(tmp_path, client_factory=lambda: None, revit_factory=lambda: None,
                                      pipeline_factory=lambda *a: None))
     assert "importmap" in c.get("/").text
     r = c.get("/static/viewer.js")
@@ -292,7 +293,7 @@ def test_camera_distance_fits_the_dome_in_a_narrow_view():
 def test_static_files_are_revalidated_every_load(tmp_path):
     """After an update the browser must not run an old viewer.js next to a new sunmath.js (seen in the audit)."""
     app = server.create_app(tmp_path, client_factory=lambda: None, revit_factory=lambda: None)
-    c = TestClient(app)
+    c = local_client(app)
     for name in ("app.js", "viewer.js", "sunmath.js", "style.css"):
         r = c.get(f"/static/{name}")
         assert r.status_code == 200 and r.headers["cache-control"] == "no-cache", name
@@ -305,7 +306,7 @@ def test_page_loads_every_local_script_by_a_content_versioned_url(tmp_path):
     import hashlib
     import re
     app = server.create_app(tmp_path, client_factory=lambda: None, revit_factory=lambda: None)
-    c = TestClient(app)
+    c = local_client(app)
     page = c.get("/").text
     for name in ("app.js", "viewer.js", "sunmath.js", "style.css"):
         v = hashlib.sha256((server.STATIC / name).read_bytes()).hexdigest()[:12]

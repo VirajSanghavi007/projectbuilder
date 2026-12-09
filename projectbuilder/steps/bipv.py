@@ -12,6 +12,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from projectbuilder.agent import Tool, obj_schema
+from projectbuilder.revit_job import error_report, run_fresh
 
 from . import ROOT, StepContext, StepSpec, empty_gate
 
@@ -123,9 +124,9 @@ def apply_revit(ctx: StepContext, _=None) -> dict:
     rvt_in = ctx.project.step_dir("model") / "model.rvt"
     if not rvt_in.is_file():
         raise FileNotFoundError("no model/model.rvt: step 2 must build the Revit model first")
-    out = rv.run(REVIT_SCRIPT, {"RVT_IN": str(rvt_in), "RVT_OUT": str(d / "bipv.rvt"),
-                                "PANELS": str(d / "panels.json"), "RESULT": str(d / "revit.json")},
-                 d / "revit.json")
+    out = run_fresh(rv, "apply_revit", REVIT_SCRIPT,
+                    {"RVT_IN": str(rvt_in), "RVT_OUT": str(d / "bipv.rvt"), "PANELS": str(d / "panels.json"),
+                     "RESULT": str(d / "revit.json")}, d / "revit.json", d, ("bipv.rvt", "revit.json"))
     if "error" in out:
         raise RuntimeError("components_revit.py failed in Revit:\n" + str(out["error"])[-1500:])
     return {k: out.get(k) for k in ("placed", "in_model", "removed", "errors")}
@@ -166,6 +167,11 @@ def _newer(a: Path, b: Path) -> bool:
     return a.is_file() and b.is_file() and a.stat().st_mtime >= b.stat().st_mtime
 
 
+def _older(a: Path, b: Path) -> bool:
+    """a was written before its input b (an earlier run's file)."""
+    return a.is_file() and b.is_file() and a.stat().st_mtime < b.stat().st_mtime
+
+
 def check(ctx: StepContext) -> list[str]:
     d = _dir(ctx)
     panels = _panels(ctx)
@@ -174,10 +180,15 @@ def check(ctx: StepContext) -> list[str]:
     problems = [] if panels else ["no panels were imported"]
     rep = _read_json(d / "import.json", {"rejected": []})
     problems += [f"component {r['id']} rejected: {r['reason']}" for r in rep["rejected"]]
+    if _older(d / "panels.json", ctx.project.step_dir("drawing") / "model.json"):
+        problems.append("panels.json is older than drawing/model.json: run import_components again")
     if not (d / "model.glb").is_file():
         problems.append("model.glb missing: run export_3d")
+    elif _older(d / "model.glb", d / "panels.json"):
+        problems.append("model.glb is older than panels.json: run export_3d again")
     if ctx.revit is None:
         return problems
+    problems += error_report(d)[0]
     if not (d / "bipv.rvt").is_file():
         return problems + ["bipv.rvt missing: run apply_revit"]
     rv = _read_json(d / "revit.json", {})
@@ -216,6 +227,7 @@ def gate(ctx: StepContext) -> dict:
     n_ph = sum(p["placeholder"] for p in panels)
     if n_ph:
         g["notes"].append(f"{n_ph} panels use placeholder specs: their watts and sizes are not a real product")
+    g["notes"] += error_report(d)[1]
     if ctx.revit is None:
         g["notes"].append(NO_REVIT)
     return g

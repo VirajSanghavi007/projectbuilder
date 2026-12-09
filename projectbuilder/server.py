@@ -20,17 +20,20 @@ import threading
 from collections import defaultdict, deque
 from dataclasses import asdict
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, field_validator
 
 from projectbuilder import llm
+from projectbuilder.code_edit import CodeEdit
 from projectbuilder.lessons import LessonStore
 from projectbuilder.project import STEPS, TITLES, Project, check_name
 from projectbuilder.project import read_state as read_project_state
 from projectbuilder.revit_job import PYREVIT
+from projectbuilder.runner import ROOT as CODE_ROOT
 from projectbuilder.runner import Pipeline
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -139,7 +142,40 @@ class LessonIn(BaseModel):
     setting: dict | None = None
 
 
-def create_app(root: Path, client_factory, revit_factory, pipeline_factory=Pipeline) -> FastAPI:
+LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
+FIX_UNDONE = ("the fix was interrupted: its unverified script edits were undone "
+              "(tools/, dynamo/, projectbuilder/, tests/)")
+NO_LLM = ("The language model cannot be reached: set OPENAI_API_KEY (or ANTHROPIC_API_KEY with PB_PROVIDER=claude) "
+          "as a Windows user environment variable, then restart ProjectBuilder")
+
+
+def _recover_fix(projects_dir: Path, code_root: Path) -> None:
+    """A fix edits the live scripts; if the app closed during one (not one waiting for the reviewer's answer),
+    its unverified edits are undone and the step says so."""
+    def keep(owner: str) -> bool:      # another app's project (a test run's temp app included), or waiting
+        name, _, step = owner.rpartition("/")
+        try:
+            return read_project_state(projects_dir / name)["steps"][step]["status"] == "waiting_human"
+        except (OSError, ValueError, KeyError):
+            return True
+    try:
+        owner = CodeEdit.recover(code_root, keep=keep)
+    except (OSError, RuntimeError):
+        return
+    if owner is None:
+        return
+    name, _, step = owner.rpartition("/")
+    try:
+        p = Project.open(projects_dir / name)
+    except (OSError, ValueError, KeyError):
+        return
+    st = p.step(step)
+    st["problems"] = list(st.get("problems") or []) + [FIX_UNDONE]
+    p.save()
+
+
+def create_app(root: Path, client_factory, revit_factory, pipeline_factory=Pipeline,
+               code_root: Path = CODE_ROOT) -> FastAPI:
     root = Path(root)
     projects_dir = root / "projects"
     app = FastAPI(title="ProjectBuilder")
@@ -147,6 +183,16 @@ def create_app(root: Path, client_factory, revit_factory, pipeline_factory=Pipel
     lessons.ensure_seeded()
     hub = EventHub()
     app.state.lessons, app.state.hub = lessons, hub
+    # A step left "running" by a crash or a closed app becomes "failed" (interrupted, press Re-run) now, before
+    # any project has a worker; the read routes read state.json from disk and would show it running forever.
+    if projects_dir.is_dir():
+        for d in sorted(projects_dir.iterdir()):
+            if (d / "state.json").is_file():
+                try:
+                    Project.open(d)
+                except (OSError, ValueError, KeyError):
+                    pass                          # a broken project folder must not stop the app from starting
+    _recover_fix(projects_dir, Path(code_root))
     lock = threading.Lock()
     pipelines: dict[str, object] = {}
     shared: dict[str, object] = {}
@@ -183,7 +229,12 @@ def create_app(root: Path, client_factory, revit_factory, pipeline_factory=Pipel
             if name not in pipelines:
                 # Project.open turns a step left "running" by a crash into "failed"; that is only safe here,
                 # before this project has a worker.
-                c = shared["client"] = shared["client"] if "client" in shared else client_factory()
+                if "client" not in shared:
+                    try:
+                        shared["client"] = client_factory()
+                    except Exception as e:     # no API key: say what to set instead of a bare 500
+                        raise HTTPException(503, f"{NO_LLM} ({type(e).__name__}: {e})") from None
+                c = shared["client"]
                 rv = shared["revit"] = shared["revit"] if "revit" in shared else revit_factory()
                 pipelines[name] = pipeline_factory(Project.open(r), c, lessons, rv, on_event_for(name))
             return pipelines[name]
@@ -211,6 +262,20 @@ def create_app(root: Path, client_factory, revit_factory, pipeline_factory=Pipel
 
     if STATIC.is_dir():
         app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+    @app.middleware("http")
+    async def local_only(request, call_next):
+        # Only this machine's own page may drive the server. Another host name means DNS rebinding (a web page
+        # whose name points at 127.0.0.1); a cross-site POST could re-run steps or start a fix that commits code.
+        if request.url.hostname not in LOCAL_HOSTS:
+            return JSONResponse({"detail": "refused: this server answers only to the host names 127.0.0.1 and "
+                                           "localhost"}, status_code=403)
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            origin = request.headers.get("origin")
+            cross = request.headers.get("sec-fetch-site") == "cross-site"
+            if cross or (origin is not None and urlsplit(origin).netloc != request.headers.get("host")):
+                return JSONResponse({"detail": "refused: a request from another site"}, status_code=403)
+        return await call_next(request)
 
     @app.middleware("http")
     async def revalidate_ui(request, call_next):

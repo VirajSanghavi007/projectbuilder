@@ -54,8 +54,17 @@ class FakeEdit:
         self.messages = []
         FakeEdit.instances.append(self)
 
-    def start(self):
+    def start(self, owner=None):
         self.started = True
+        self.owner = owner
+        self.released = False
+        self.aborted = []
+
+    def release(self):
+        self.released = True
+
+    def abort(self, owner):
+        self.aborted = getattr(self, "aborted", []) + [owner]
 
     def tools(self):
         def write(i):
@@ -646,3 +655,42 @@ def test_reload_changed_leaves_a_same_named_module_from_elsewhere(tmp_path, monk
     other.__file__ = str(tmp_path / "elsewhere" / "pb_probe_other.py")
     monkeypatch.setitem(sys.modules, "pb_probe_other", other)
     assert runner_mod.reload_changed(["tools/pb_probe_other.py"], tmp_path) == {"reloaded": [], "restart": []}
+
+
+# ---------- final review #6: one fix holds the scripts; a crashed fix is undone ----------
+def test_fix_claims_the_scripts_for_its_project_and_step_and_frees_them_at_the_gate(env):
+    env[0].set_status("drawing", "at_gate")
+    pipe, _ = make(env, [finish("ok"), msg(text('{"rule": "r", "scope": "all"}'))])
+    pipe.fix("drawing", "x").result()
+    e = FakeEdit.instances[0]
+    assert e.owner == "p1/drawing" and e.released and st(env, "drawing")["status"] == "at_gate"
+
+
+def test_a_failed_fix_frees_the_scripts(env):
+    env[0].set_status("drawing", "at_gate")
+    pipe, _ = make(env, [msg(text("..."), stop="refusal")])
+    pipe.fix("drawing", "x").result()
+    assert st(env, "drawing")["status"] == "failed" and FakeEdit.instances[0].released
+
+
+def test_a_fix_waiting_for_an_answer_keeps_the_scripts(env):
+    env[0].set_status("drawing", "at_gate")
+    pipe, _ = make(env, [msg(tool("ask_human", {"question": "q?"}))])
+    pipe.fix("drawing", "x").result()
+    assert st(env, "drawing")["status"] == "waiting_human" and not FakeEdit.instances[0].released
+
+
+def test_a_fix_that_crashes_undoes_its_edits(env):
+    env[0].set_status("model", "at_gate")
+    pipe, _ = make(env, [msg(tool("write_file", {"path": "tools/x.py", "content": "x"})), KeyError("boom")])
+    pipe.fix("model", "x").result()
+    s = st(env, "model")
+    assert s["status"] == "failed" and "KeyError" in s["problems"][0]
+    assert any(e.aborted == ["p1/model"] for e in FakeEdit.instances)
+
+
+def test_a_run_that_crashes_touches_no_scripts(env):
+    pipe, _ = make(env, [KeyError("boom")])
+    pipe.run_step("drawing").result()
+    assert st(env, "drawing")["status"] == "failed"
+    assert not any(getattr(e, "aborted", []) for e in FakeEdit.instances)

@@ -12,7 +12,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from fastapi.testclient import TestClient
+from fakes import local_client
+from fastapi.testclient import TestClient  # noqa: F401
 
 from projectbuilder import server
 from projectbuilder.project import Project
@@ -63,7 +64,7 @@ def app_env(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "notify", lambda title, text: notes.append((title, text)))
     app = server.create_app(tmp_path, client_factory=lambda: SimpleNamespace(models=models),
                             revit_factory=lambda: None, pipeline_factory=FakePipeline)
-    return TestClient(app), tmp_path, notes, models
+    return local_client(app), tmp_path, notes, models
 
 
 def make_project(c, name="p1", suffix=".dxf", prompt="Maitri house"):
@@ -89,7 +90,7 @@ def test_health_reports_three_flags(app_env, monkeypatch):
 def test_health_llm_false_when_credentials_fail(tmp_path, monkeypatch):
     app = server.create_app(tmp_path, client_factory=lambda: SimpleNamespace(models=FakeModels(ok=False)),
                             revit_factory=lambda: None, pipeline_factory=FakePipeline)
-    assert TestClient(app).get("/api/health").json()["llm"] is False
+    assert local_client(app).get("/api/health").json()["llm"] is False
 
 
 def test_health_llm_false_when_client_cannot_be_made(tmp_path):
@@ -97,7 +98,7 @@ def test_health_llm_false_when_client_cannot_be_made(tmp_path):
         raise RuntimeError("no sdk")
     app = server.create_app(tmp_path, client_factory=boom, revit_factory=lambda: None,
                             pipeline_factory=FakePipeline)
-    assert TestClient(app).get("/api/health").json()["llm"] is False
+    assert local_client(app).get("/api/health").json()["llm"] is False
 
 
 def test_create_project_rejects_non_drawing_upload(app_env):
@@ -294,7 +295,7 @@ def test_index_and_static(app_env, monkeypatch, tmp_path):
     monkeypatch.setattr(server, "STATIC", static)
     app = server.create_app(tmp_path, client_factory=lambda: None, revit_factory=lambda: None,
                             pipeline_factory=FakePipeline)
-    c = TestClient(app)
+    c = local_client(app)
     assert c.get("/").text == "<html>pb</html>" and c.get("/static/app.js").text == "// app"
 
 
@@ -314,7 +315,7 @@ def test_binds_localhost_only(monkeypatch):
 def test_pb_root_sets_where_projects_live(tmp_path, monkeypatch):
     from projectbuilder import __main__ as main
     monkeypatch.setenv("PB_ROOT", str(tmp_path))
-    c = TestClient(main.build_app())
+    c = local_client(main.build_app())
     assert make_project(c).status_code == 200
     assert (tmp_path / "projects" / "p1" / "state.json").is_file()
 
@@ -364,7 +365,7 @@ def test_real_pipeline_runs_a_step_through_the_routes(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "notify", lambda *a: None)
     app = server.create_app(tmp_path, client_factory=lambda: client, revit_factory=lambda: None,
                             pipeline_factory=lambda *a: Pipeline(*a, specs=specs))
-    c = TestClient(app)
+    c = local_client(app)
     make_project(c)
     c.post("/api/projects/p1/start")
     for _ in range(100):
@@ -403,3 +404,122 @@ def test_state_read_gives_up_after_the_retry_time(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "read_text", lambda self, *a, **k: (_ for _ in ()).throw(PermissionError(13, "x")))
     with pytest.raises(PermissionError):
         project_mod.read_state(tmp_path)
+
+
+# ---------- final review #2: a step left running by a crash ----------
+def test_a_step_left_running_shows_failed_after_a_restart(tmp_path):
+    src = tmp_path / "plan.dxf"
+    src.write_text("0\nEOF\n")
+    p = Project.create(tmp_path / "projects", "P1", src, "x")
+    p.set_status("model", "running")                       # the app was closed while step 2 ran
+    p.save()
+    app = server.create_app(tmp_path, client_factory=lambda: SimpleNamespace(models=FakeModels()),
+                            revit_factory=lambda: None, pipeline_factory=FakePipeline)
+    c = local_client(app)
+    st = c.get("/api/projects/P1").json()["steps"]["model"]
+    assert st["status"] == "failed" and st["problems"] == ["interrupted, press Re-run"]
+    assert c.get("/api/projects").json()[0]["steps"]["model"] == "failed"
+    assert FakePipeline.made == []                          # no worker was made just to read it
+
+
+# ---------- final review #3: no API key ----------
+def test_start_without_an_api_key_says_how_to_fix_it_and_starts_nothing(tmp_path):
+    def no_key():
+        raise RuntimeError("The api_key client option must be set")
+    app = server.create_app(tmp_path, client_factory=no_key, revit_factory=lambda: None,
+                            pipeline_factory=FakePipeline)
+    FakePipeline.made.clear()
+    c = local_client(app, raise_server_exceptions=False)
+    assert make_project(c).status_code == 200
+    r = c.post("/api/projects/p1/start")
+    assert r.status_code == 503
+    assert "OPENAI_API_KEY" in r.json()["detail"] and "ANTHROPIC_API_KEY" in r.json()["detail"]
+    assert "api_key client option" in r.json()["detail"]
+    assert FakePipeline.made == [] and c.get("/api/projects/p1").json()["steps"]["drawing"]["status"] == "pending"
+    assert c.get("/api/health").json()["llm"] is False
+
+
+# ---------- final review #6: a fix interrupted by a closed app ----------
+def _code_repo(tmp_path):
+    from projectbuilder.code_edit import CodeEdit
+    code = tmp_path / "code"
+    (code / "tools").mkdir(parents=True)
+    (code / "tools" / "a.py").write_text("X = 1\n")
+    g = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=code, check=True,
+                                  capture_output=True)
+    g("init", "-q")
+    g("add", "-A")
+    g("commit", "-qm", "base")
+    ce = CodeEdit(code)
+    return code, ce
+
+
+@pytest.mark.parametrize("status,undone", [("running", True), ("waiting_human", False)])
+def test_startup_undoes_the_edits_of_an_interrupted_fix_but_not_of_one_waiting(tmp_path, status, undone):
+    from projectbuilder.code_edit import CodeEdit
+    code, ce = _code_repo(tmp_path)
+    src = tmp_path / "plan.dxf"
+    src.write_text("0\nEOF\n")
+    p = Project.create(tmp_path / "projects", "P1", src, "x")
+    p.set_status("model", status, mode="fix")
+    p.save()
+    ce.start("P1/model")
+    (code / "tools" / "a.py").write_text("X = 2\n")                  # the fix's unverified edit
+    app = server.create_app(tmp_path, client_factory=lambda: SimpleNamespace(models=FakeModels()),
+                            revit_factory=lambda: None, pipeline_factory=FakePipeline, code_root=code)
+    st = local_client(app).get("/api/projects/P1").json()["steps"]["model"]
+    assert ((code / "tools" / "a.py").read_text() == "X = 1\n") is undone
+    assert (CodeEdit.claim_owner(code) is None) is undone
+    if undone:
+        assert st["status"] == "failed"
+        assert any("script edits were undone" in x for x in st["problems"]), st["problems"]
+    else:
+        assert st["status"] == "waiting_human"
+
+
+def test_startup_leaves_a_fix_of_a_project_it_does_not_have_alone(tmp_path):
+    """The fix's own full-suite run starts apps on temp folders: they must never undo the running fix's edits."""
+    from projectbuilder.code_edit import CodeEdit
+    code, ce = _code_repo(tmp_path)
+    ce.start("elsewhere/model")
+    (code / "tools" / "a.py").write_text("X = 2\n")
+    server.create_app(tmp_path, client_factory=lambda: SimpleNamespace(models=FakeModels()),
+                      revit_factory=lambda: None, pipeline_factory=FakePipeline, code_root=code)
+    assert (code / "tools" / "a.py").read_text() == "X = 2\n" and CodeEdit.claim_owner(code) == "elsewhere/model"
+
+
+# ---------- final review #7: only this machine's own page may drive the server ----------
+@pytest.mark.parametrize("host", ["evil.example", "evil.example:8765", "192.168.1.20:8765"])
+def test_a_request_under_another_host_name_is_refused(app_env, host):
+    c = app_env[0]
+    make_project(c)
+    r = c.get("/api/projects/p1", headers={"host": host})          # DNS rebinding: the page's name, our address
+    assert r.status_code == 403 and "host" in r.json()["detail"].lower()
+    assert c.post("/api/projects/p1/steps/drawing/rerun", headers={"host": host}).status_code == 403
+    assert FakePipeline.made == []
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1:8765", "localhost:8765", "[::1]:8765", "127.0.0.1"])
+def test_local_host_names_are_served(app_env, host):
+    assert app_env[0].get("/api/health", headers={"host": host}).status_code == 200
+
+
+@pytest.mark.parametrize("headers", [{"origin": "http://evil.example"}, {"origin": "null"},
+                                     {"origin": "http://127.0.0.1:9999"},
+                                     {"sec-fetch-site": "cross-site"}])
+def test_a_cross_site_post_is_refused(app_env, headers):
+    c = app_env[0]
+    make_project(c)
+    r = c.post("/api/projects/p1/steps/drawing/rerun", headers=headers)
+    assert r.status_code == 403 and "another site" in r.json()["detail"]
+    r = c.post("/api/projects", data={"name": "p2", "prompt": "x"}, headers=headers,
+               files={"dwg": ("plan.dxf", io.BytesIO(b"0\nEOF\n"), "application/octet-stream")})
+    assert r.status_code == 403 and not (app_env[1] / "projects" / "p2").exists()
+    assert FakePipeline.made == []
+
+
+@pytest.mark.parametrize("headers", [{}, {"origin": "http://127.0.0.1:8765"}, {"sec-fetch-site": "same-origin"}])
+def test_the_apps_own_page_and_plain_clients_may_post(app_env, headers):
+    c = app_env[0]
+    make_project(c)
+    assert c.post("/api/projects/p1/steps/drawing/rerun", headers=headers).status_code == 200

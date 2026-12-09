@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 
 from projectbuilder.agent import Tool, obj_schema
+from projectbuilder.revit_job import run_fresh
 
 from . import ROOT, ModelType
 from ._common import (MAX_LIST, drawing_dir, dxf_path, failed_steps, model_json, num, read_json, revit, texts,
@@ -283,7 +284,8 @@ def build_revit(ctx, d) -> dict:
     g = {"MODEL": str(model_json(ctx)), "DWG": str(ctx.project.input_dwg().resolve()),
          "RVT": str(d / "model.rvt"), "RESULT": str(d / "build.json"), "CHECKS": str(d),
          "CLAD": ctx.project.params.get("clad")}
-    build_ = rv.run(BUILD_SCRIPT, g, d / "build.json")
+    build_ = run_fresh(rv, "build_revit", BUILD_SCRIPT, g, d / "build.json", d,
+                       ("model.rvt", "build.json", "readback.json", "revit_check.json"))
     return {"failed_steps": failed_steps(build_), "counts": build_.get("counts"),
             "revit_fixes": build_.get("revit_fixes"), "rvt": g["RVT"]}
 
@@ -292,8 +294,9 @@ def readback_revit(ctx, d) -> dict:
     rv = revit(ctx)
     if not (d / "model.rvt").is_file():
         raise FileNotFoundError("no model/model.rvt: call build_revit first")
-    rb = rv.run(READBACK_SCRIPT, {"RVT": str(d / "model.rvt"), "OUT": str(d / "readback.json")},
-                d / "readback.json")
+    g = {"RVT": str(d / "model.rvt"), "OUT": str(d / "readback.json")}
+    rb = run_fresh(rv, "readback_revit", READBACK_SCRIPT, g, d / "readback.json", d,
+                   ("readback.json", "revit_check.json"))
     if "error" in rb:
         raise RuntimeError("readback failed in Revit:\n" + str(rb["error"])[-1500:])
     return {"walls": len(rb["walls"]), "floors": len(rb["floors"]), "roofs": len(rb["roofs"]),

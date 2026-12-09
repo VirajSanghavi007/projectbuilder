@@ -10,7 +10,8 @@ from pathlib import Path
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
+from fakes import local_client
+from fastapi.testclient import TestClient  # noqa: F401
 
 from fakes import FakeClient, msg, tool
 from bipv_helpers import fitted_tiles, import_doc
@@ -62,7 +63,7 @@ def test_e2e_fake_llm_runs_all_steps_on_sample_roof(accoreconsole_available, tmp
     client = FakeClient(SCRIPT)
     app = server.create_app(tmp_path, client_factory=lambda: client, revit_factory=lambda: None,
                             pipeline_factory=Pipeline)
-    c = TestClient(app)
+    c = local_client(app)
     r = c.post("/api/projects", data={"name": "sample", "prompt": "Sample roof, Ahmedabad, roof tiles only"},
                files={"dwg": ("Sample roof.dwg", io.BytesIO(accoreconsole_available.read_bytes()), "application/x")})
     assert r.status_code == 200
@@ -136,7 +137,7 @@ def test_e2e_live_maitri(llm_live, revit_available, tmp_path, monkeypatch):
     from projectbuilder.revit_job import RevitRunner
     monkeypatch.setattr(server, "notify", lambda *a: None)
     app = server.create_app(tmp_path, client_factory=lambda: llm_live, revit_factory=lambda: RevitRunner(ROOT))
-    c = TestClient(app)
+    c = local_client(app)
     c.post("/api/projects", data={"name": "maitri", "prompt": "Maitri house, Ahmedabad, roof tiles only"},
            files={"dwg": (MAITRI_DWG.name, io.BytesIO(MAITRI_DWG.read_bytes()), "application/x")})
     proj = tmp_path / "projects" / "maitri"

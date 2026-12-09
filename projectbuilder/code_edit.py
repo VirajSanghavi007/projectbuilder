@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import threading
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Callable
@@ -16,6 +17,8 @@ from typing import Callable
 from .agent import Tool, obj_schema
 
 EDITABLE = ("tools", "dynamo", "projectbuilder", "tests")
+CLAIM_FILE = "projectbuilder-fix"
+_CLAIM_LOCK = threading.Lock()
 MAX_READ = 60_000
 
 
@@ -59,6 +62,7 @@ class CodeEdit:
         self.run_tests = run_tests
         self.run_selected = run_selected
         self.identity = git_identity
+        self._created: set[str] = set()      # tests/ files this session made (lower case), still writable
 
     # ---------- git ----------
     def _git(self, *args, check=True) -> str:
@@ -73,9 +77,52 @@ class CodeEdit:
     def _folders(self) -> list[str]:
         return [d for d in EDITABLE if (self.root / d).exists()]
 
-    def start(self) -> None:
-        if self._git("status", "--porcelain", "--", *self._folders()).strip():
-            raise RuntimeError("uncommitted changes in editable folders; commit or discard them first")
+    # ---------- the claim: one fix edits the scripts at a time, across projects ----------
+    @staticmethod
+    def _claim_path(root: Path) -> Path:
+        git_dir = Path(root) / ".git"            # inside .git: never part of the tree, never committed
+        return (git_dir if git_dir.is_dir() else Path(root)) / CLAIM_FILE
+
+    @classmethod
+    def claim_owner(cls, root: Path) -> str | None:
+        p = cls._claim_path(Path(root).resolve())
+        try:
+            return p.read_text(encoding="utf-8").strip() or None
+        except FileNotFoundError:
+            return None
+
+    def start(self, owner: str | None = None) -> None:
+        """owner ("project/step") claims the scripts until release(); another owner's fix is refused meanwhile
+        (fixes edit the live tree, so two at once would commit or revert each other's edits)."""
+        with _CLAIM_LOCK:
+            held = self.claim_owner(self.root)
+            if owner and held and held != owner:
+                raise RuntimeError(f"another fix ({held}) is editing the scripts; finish it at its gate first")
+            dirty = self._git("status", "--porcelain", "--", *self._folders()).strip()
+            if dirty and not (owner and held == owner):
+                raise RuntimeError("uncommitted changes in editable folders; commit or discard them first")
+            if owner and held is None:
+                self._claim_path(self.root).write_text(owner, encoding="utf-8")
+
+    def release(self) -> None:
+        self._claim_path(self.root).unlink(missing_ok=True)
+
+    def abort(self, owner: str) -> None:
+        """A fix that crashed: undo its unverified edits and free the scripts, if it owns them."""
+        with _CLAIM_LOCK:
+            if self.claim_owner(self.root) == owner:
+                self.revert()
+                self.release()
+
+    @classmethod
+    def recover(cls, root: Path, keep: Callable[[str], bool]) -> str | None:
+        """At startup: a fix still holding the claim was interrupted (closed app, crash). Undo its edits and
+        return its owner, unless keep(owner) (it waits for the reviewer's answer and goes on with them)."""
+        owner = cls.claim_owner(root)
+        if owner is None or keep(owner):
+            return None
+        cls(root).abort(owner)
+        return owner
 
     def changed(self) -> bool:
         return bool(self._git("status", "--porcelain", "--", *self._folders()).strip())
@@ -92,11 +139,13 @@ class CodeEdit:
         if run.passed:
             self._git("add", "-A", "--", *self._folders())
             self._git("commit", "-q", "-m", message + "\n\nMade by the ProjectBuilder fix agent; full suite passed.")
+            self._created.clear()             # committed now: existing tests from here on
             return EditOutcome(True, diff, run.output, self._git("rev-parse", "--short", "HEAD").strip())
         self.revert()
         return EditOutcome(False, diff, run.output, None)
 
     def revert(self) -> None:
+        self._created.clear()
         folders = self._folders()
         self._git("reset", "-q", "--", *folders, check=False)
         self._git("checkout", "--", *folders, check=False)
@@ -112,12 +161,28 @@ class CodeEdit:
         full = (self.root / Path(*pp.parts)).resolve()
         if self.root not in full.parents:
             raise PermissionError(f"{rel}: outside the project")
-        if write and pp.parts[0] == "tests" and self._in_head(pp.as_posix()):
-            raise PermissionError(f"{rel}: existing tests are read-only; add a new test file instead")
+        if any(part != part.rstrip(". ") for part in pp.parts):     # NTFS drops them: "a.py." is "a.py"
+            raise PermissionError(f"{rel}: a name may not end in a dot or a space")
+        if write and pp.parts[0] == "tests":
+            self._check_new_test(rel, pp, full)
         return full
 
-    def _in_head(self, rel: str) -> bool:
-        return bool(self._git("ls-tree", "--name-only", "HEAD", "--", rel, check=False).strip())
+    def _check_new_test(self, rel, pp: PurePosixPath, full: Path) -> None:
+        """Under tests/ only new test_*.py files: no conftest.py or helper module (they could switch tests off),
+        nothing in HEAD or already on disk, compared without case as Windows does. The agent's own new files
+        stay writable."""
+        if not (pp.name.lower().startswith("test_") and pp.name.lower().endswith(".py")):
+            raise PermissionError(f"{rel}: under tests/ only new test_*.py files can be written")
+        key = pp.as_posix().lower()
+        if key in self._created:
+            return
+        if key in self._head_tests() or full.exists():
+            raise PermissionError(f"{rel}: existing tests are read-only; add a new test file instead")
+        self._created.add(key)
+
+    def _head_tests(self) -> set[str]:
+        out = self._git("ls-tree", "-r", "--name-only", "HEAD", "--", "tests", check=False)
+        return {line.strip().lower() for line in out.splitlines() if line.strip()}
 
     # ---------- agent tools ----------
     def _read(self, i):
@@ -160,7 +225,7 @@ class CodeEdit:
             Tool("list_files", "List files under one of tools, dynamo, projectbuilder, tests.",
                  obj_schema(folder=s), self._list),
             Tool("write_file", "Create or overwrite a file under tools/, dynamo/ or projectbuilder/, or create a "
-                 "NEW test file under tests/. Existing tests cannot be changed.",
+                 "NEW test_*.py file under tests/. Existing tests, conftest.py and helpers cannot be changed.",
                  obj_schema(path=s, content=s), self._write),
             Tool("replace_in_file", "Replace text that occurs exactly once in an editable file.",
                  obj_schema(path=s, old=s, new=s), self._replace),

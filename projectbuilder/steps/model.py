@@ -14,6 +14,7 @@ from pathlib import Path
 
 from projectbuilder import modeltypes
 from projectbuilder.agent import Tool, obj_schema
+from projectbuilder.revit_job import error_report
 
 from . import StepContext, StepSpec, empty_gate
 
@@ -84,15 +85,26 @@ def _newer(a: Path, b: Path) -> bool:
     return a.is_file() and b.is_file() and a.stat().st_mtime >= b.stat().st_mtime
 
 
+def _older(a: Path, b: Path) -> bool:
+    """a was written before its input b (an earlier run's file)."""
+    return a.is_file() and b.is_file() and a.stat().st_mtime < b.stat().st_mtime
+
+
 def check(ctx: StepContext) -> list[str]:
     d = _dir(ctx)
     problems = []
+    upstream = ctx.project.step_dir("drawing") / "model.json"
     if not (d / "model.glb").is_file():
         problems.append("model.glb missing: run export_3d")
+    elif _older(d / "model.glb", upstream):
+        problems.append("model.glb is older than drawing/model.json: run export_3d again")
     if ctx.revit is None:
         return problems
+    problems += error_report(d)[0]
     if not (d / "model.rvt").is_file():
         return problems + ["model.rvt missing: run build_revit"]
+    if _older(d / "model.rvt", upstream):
+        problems.append("model.rvt is older than drawing/model.json: run build_revit again")
     build = _read_json(d / "build.json", {})
     problems += [f"Revit step {f['step']} failed: {f['error'][-300:]}" for f in failed_steps(build)]
     rep = _read_json(d / "revit_check.json")
@@ -118,6 +130,7 @@ def gate(ctx: StepContext) -> dict:
         g["tables"] = [{"title": "Revit check problems", "columns": ["Problem"],
                         "rows": [[p] for p in rep["problems"]]}]
         g["notes"] += rep["notes"]
+    g["notes"] += error_report(d)[1]
     if ctx.revit is None:
         g["notes"].append(NO_REVIT)
     g["notes"] += [f"export: {STEP}/{n}" for n in ("model.glb", "model.obj", "model.dae") if (d / n).is_file()]

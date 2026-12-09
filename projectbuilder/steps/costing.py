@@ -77,7 +77,13 @@ def check(ctx: StepContext) -> list[str]:
     if not (d / "costing.xlsx").is_file():
         return ["no costing.xlsx: run build_costing"]
     rows = _read_json(d / "costing.json", [])
-    return [] if rows else ["the costing sheet has no rows: no panels were imported in step 3"]
+    problems = [] if rows else ["the costing sheet has no rows: no panels were imported in step 3"]
+    t = (d / "costing.xlsx").stat().st_mtime
+    for rel in ("sun/yields.json", "bipv/panels.json"):
+        up = ctx.project.root / rel
+        if up.is_file() and t < up.stat().st_mtime:
+            problems.append(f"costing.xlsx is older than {rel}: run build_costing again")
+    return problems
 
 
 def gate(ctx: StepContext) -> dict:

@@ -59,3 +59,10 @@ class FakeClient:
         if callable(item) and not isinstance(item, BaseException):
             item = item(kwargs)
         return _Stream(item)
+
+
+def local_client(app, **kw):
+    """A TestClient that talks to the app as the browser does: Host 127.0.0.1:8765 (the server refuses other
+    host names, see server.local_only)."""
+    from fastapi.testclient import TestClient
+    return TestClient(app, base_url="http://127.0.0.1:8765", **kw)

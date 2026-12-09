@@ -32,6 +32,34 @@ class RevitRunError(Exception):
         self.log = log
 
 
+ERROR_FILE = "revit_error.json"     # in the step folder: the last Revit run that failed, with its log
+
+
+def run_fresh(rv, tool: str, script: Path, globals_: dict, result_json: Path, step_dir: Path, outputs) -> dict:
+    """rv.run, after removing the step's old Revit outputs, so a run that fails or silently does nothing can never
+    leave an earlier run's files to pass the step's check. A RevitRunError is written to ERROR_FILE (message and
+    pyRevit log path) for the check and the gate, then raised for the agent."""
+    d = Path(step_dir)
+    for n in (*outputs, ERROR_FILE):
+        (d / n).unlink(missing_ok=True)
+    try:
+        return rv.run(script, globals_, result_json)
+    except RevitRunError as e:
+        (d / ERROR_FILE).write_text(json.dumps({"tool": tool, "error": str(e), "log": str(e.log) if e.log else None},
+                                               indent=1), encoding="utf-8")
+        raise
+
+
+def error_report(step_dir: Path) -> tuple[list[str], list[str]]:
+    """(problems, notes) from ERROR_FILE, empty when the last Revit run of the step did not fail."""
+    p = Path(step_dir) / ERROR_FILE
+    if not p.is_file():
+        return [], []
+    e = json.loads(p.read_text(encoding="utf-8"))
+    return ([f"Revit run failed in {e['tool']}: {e['error']}"],
+            [f"pyRevit log: {e['log']}" if e.get("log") else "pyRevit log: none found"])
+
+
 def entry_text(script: Path, globals_: dict) -> str:
     lines = ["#! python3", "# written by ProjectBuilder: set the globals, then run the script"]
     lines += [f"{k} = {v!r}" for k, v in globals_.items()]
