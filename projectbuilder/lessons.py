@@ -125,6 +125,16 @@ class LessonStore:
             self._save()
             return x
 
+    def rename_project(self, old: str, new: str) -> int:
+        """Lessons kept for project old now belong to project new; returns how many moved."""
+        with self._lock:
+            moved = [x for x in self._items if x.project == old]
+            for x in moved:
+                x.project = new
+            if moved:
+                self._save()
+            return len(moved)
+
     def retire(self, id_: str) -> None:
         self.update(id_, retired=True)
 

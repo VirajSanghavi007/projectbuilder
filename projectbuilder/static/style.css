@@ -81,3 +81,6 @@ header .spacer { flex: 1; }
 #activity-list .t { color: var(--muted); font-variant-numeric: tabular-nums; margin-right: 6px; }
 #activity-list .tool_error { color: var(--bad); }
 #activity-list .text { color: var(--muted); font-style: italic; }
+
+#project-actions { display: flex; gap: 6px; align-items: center; margin: -2px 0 10px; flex-wrap: wrap; }
+#project-actions button { padding: 2px 10px; font-size: 12px; }

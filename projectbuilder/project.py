@@ -55,6 +55,43 @@ def read_state(root: Path) -> dict:
             time.sleep(0.02)
 
 
+def busy_reason(state: dict) -> str | None:
+    """Why a project cannot be renamed or deleted now, or None."""
+    for s in STEPS:
+        st = state.get("steps", {}).get(s) or {}
+        if st.get("status") == "running":
+            return f"step {TITLES[s]!r} is running; wait for it to stop"
+        if st.get("status") == "waiting_human" and st.get("mode") == "fix":
+            return f"a fix of step {TITLES[s]!r} is waiting for your answer; answer it first"
+    return None
+
+
+def rename_project(projects_dir: Path, old: str, new: str) -> Path:
+    """Move projects/<old> to projects/<new> and set the name in its state.json."""
+    check_name(new)
+    src, dst = Path(projects_dir) / old, Path(projects_dir) / new
+    if dst.exists() and not os.path.samefile(dst, src):   # a change of case only is the same folder
+        raise FileExistsError(f"project {new!r} already exists")
+    src.rename(dst)
+    p = Project(dst, read_state(dst))
+    p.state["name"] = new
+    p.save()
+    return dst
+
+
+def trash_project(projects_dir: Path, name: str, trash_dir: Path) -> Path:
+    """Move projects/<name> into trash_dir (kept, not erased: move it back to restore it)."""
+    trash_dir = Path(trash_dir)
+    trash_dir.mkdir(parents=True, exist_ok=True)
+    dst = trash_dir / f"{name} {dt.datetime.now().strftime('%Y-%m-%d %H%M%S')}"
+    n = 2
+    while dst.exists():
+        dst = trash_dir / f"{name} {dt.datetime.now().strftime('%Y-%m-%d %H%M%S')} ({n})"
+        n += 1
+    (Path(projects_dir) / name).rename(dst)
+    return dst
+
+
 class Project:
     def __init__(self, root: Path, state: dict):
         self.root = Path(root)

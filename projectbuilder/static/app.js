@@ -73,6 +73,11 @@ async function refresh() {
   if (!current) return;
   state = await api(`/api/projects/${enc(current)}`);
   $("project-title").textContent = state.name;
+  $("project-actions").hidden = false;
+  const busy = STEPS.some((s) => state.steps[s].status === "running");
+  $("rename-project").disabled = busy;
+  $("delete-project").disabled = busy;
+  $("rename-project").title = $("delete-project").title = busy ? "Wait for the running step to stop" : "";
   if (!shownStep || !state.steps[shownStep]) shownStep = currentStep();
   renderSteps();
   renderGate();
@@ -355,6 +360,45 @@ function wireForms() {
   };
 }
 
+// ---------- rename / delete a project ----------
+async function projectAct(fn) {
+  $("project-error").textContent = "";
+  try {
+    await fn();
+  } catch (e) {
+    $("project-error").textContent = e.message;
+  }
+}
+
+function closeProject() {
+  if (source) source.close();
+  source = null;
+  current = state = shownStep = null;
+  history.replaceState(null, "", location.pathname);
+  $("project-title").textContent = "No project open";
+  $("project-actions").hidden = true;
+  $("project-cost").textContent = "";
+  $("upload-input").hidden = true;
+  location.reload();
+}
+
+function wireProjectActions() {
+  $("rename-project").onclick = () => projectAct(async () => {
+    const name = prompt("New name for this project", current);
+    if (name === null || !name.trim() || name.trim() === current) return;
+    const p = await api(`/api/projects/${enc(current)}`, { method: "PATCH",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: name.trim() }) });
+    history.replaceState(null, "", `#project=${enc(p.name)}`);
+    await openProject(p.name);
+  });
+  $("delete-project").onclick = () => projectAct(async () => {
+    if (!confirm(`Delete project "${current}"?\n\nIt moves to the trash folder next to projects/, ` +
+      "so it can be restored by moving it back.")) return;
+    await api(`/api/projects/${enc(current)}`, { method: "DELETE" });
+    closeProject();
+  });
+}
+
 // ---------- lessons tab ----------
 async function loadLessons() {
   const rows = (await api("/api/lessons")).filter((l) => !l.retired);
@@ -396,6 +440,7 @@ $("color-mode").onchange = () => viewer.setColorMode($("color-mode").value);
 $("sun-time").oninput = setSun;
 $("sun-date").onchange = setSun;
 wireGate();
+wireProjectActions();
 wireForms();
 wireTabs();
 health();

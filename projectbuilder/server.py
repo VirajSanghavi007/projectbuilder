@@ -31,7 +31,7 @@ from projectbuilder import llm
 from projectbuilder.activity import activity
 from projectbuilder.code_edit import CodeEdit
 from projectbuilder.lessons import LessonStore
-from projectbuilder.project import STEPS, TITLES, Project, check_name
+from projectbuilder.project import STEPS, TITLES, Project, busy_reason, check_name, rename_project, trash_project
 from projectbuilder.project import read_state as read_project_state
 from projectbuilder.revit_job import PYREVIT
 from projectbuilder.runner import ROOT as CODE_ROOT
@@ -134,6 +134,10 @@ class TextIn(BaseModel):
         if not v.strip():
             raise ValueError("text is empty")
         return v
+
+
+class RenameIn(BaseModel):
+    name: str
 
 
 class LessonIn(BaseModel):
@@ -335,6 +339,58 @@ def create_app(root: Path, client_factory, revit_factory, pipeline_factory=Pipel
     @app.get("/api/projects/{name}")
     def get_project(name: str):
         return read_state(project_root(name))
+
+    def release(name: str, r: Path) -> None:
+        """Before a project's folder moves: refuse while it is busy, then drop its worker (waits for a job that
+        slipped in after the check, then checks again)."""
+        why = busy_reason(read_state(r))
+        held = CodeEdit.claim_owner(Path(code_root))
+        if why is None and held and held.rpartition("/")[0] == name:
+            why = "a fix of this project holds the scripts; wait for it to finish"
+        if why:
+            raise HTTPException(409, f"cannot change project {name!r} now: {why}")
+        with lock:
+            p = pipelines.pop(name, None)
+        pool = getattr(p, "_pool", None)
+        if pool is not None:
+            pool.shutdown(wait=True, cancel_futures=True)
+        why = busy_reason(read_state(r))
+        if why:
+            raise HTTPException(409, f"cannot change project {name!r} now: {why}")
+
+    @app.patch("/api/projects/{name}")
+    def rename(name: str, body: RenameIn):
+        r = project_root(name)
+        new = body.name.strip()
+        if new == name:
+            return read_state(r)
+        try:
+            check_name(new)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        if (projects_dir / new).exists() and new.lower() != name.lower():
+            raise HTTPException(409, f"project {new!r} already exists")
+        release(name, r)
+        try:
+            dst = rename_project(projects_dir, name, new)
+        except FileExistsError as e:
+            raise HTTPException(409, str(e)) from None
+        except OSError as e:
+            raise HTTPException(409, f"could not rename: a file in the project is open ({e.strerror}); close it "
+                                     "and try again") from None
+        lessons.rename_project(name, new)
+        return read_state(dst)
+
+    @app.delete("/api/projects/{name}")
+    def delete(name: str):
+        r = project_root(name)
+        release(name, r)
+        try:
+            dst = trash_project(projects_dir, name, root / "trash")
+        except OSError as e:
+            raise HTTPException(409, f"could not delete: a file in the project is open ({e.strerror}); close it "
+                                     "and try again") from None
+        return {"trash": str(dst)}
 
     @app.post("/api/projects/{name}/start")
     def start(name: str):
