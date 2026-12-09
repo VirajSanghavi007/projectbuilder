@@ -5,6 +5,21 @@ import { barLayout, elapsed, money, nextStep, projectFromHash, versioned } from 
 const STEPS = ["drawing", "model", "bipv", "sun", "costing"];
 const TITLES = { drawing: "1. Read + clean drawing", model: "2. 3D model", bipv: "3. BIPV components",
   sun: "4. Sun path + generation", costing: "5. Costing" };
+const NAMES = { drawing: "Clean drawing", model: "Build 3D model", bipv: "Import solar panels",
+  sun: "Sun path & yearly yield", costing: "Costing" };
+// Status is always an icon plus a word, never colour alone.
+const svg = (d, extra = "") => `<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" ` +
+  `stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ${extra}>${d}</svg>`;
+const STATUS = {
+  pending: ["Pending", svg('<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>')],
+  running: ["Running", '<span class="spin" style="width:10px;height:10px;border-width:2px"></span>'],
+  waiting_human: ["Waiting for you", svg('<circle cx="12" cy="12" r="9"/><path d="M9.500 9.500a2.500 2.500 0 1 1 3.500 2.300c-.6.300-1 .8-1 1.500M12 17h.01"/>')],
+  at_gate: ["At review", svg('<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>')],
+  approved: ["Approved", svg('<path d="m5 12 5 5 9-10"/>')],
+  stale: ["Stale", svg('<path d="M5 12h14"/>')],
+  failed: ["Failed", svg('<circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 17h.01"/>')],
+};
+const chip = (st) => { const [label, icon] = STATUS[st] || [st.replace("_", " "), ""]; return `<span class="chip ${st}">${icon}${label}</span>`; };
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;",
   '"': "&quot;", "'": "&#39;" })[c]);
@@ -36,13 +51,13 @@ async function health() {
     if (!h.llm) missing.push(`the language model (${h.provider}): set its API key and restart`);
     if (!h.accoreconsole) missing.push("AutoCAD accoreconsole (needed to read .dwg files)");
     if (!h.pyrevit) missing.push("pyRevit (needed for the Revit model)");
-    $("llm-info").textContent = h.models && h.models.step
-      ? `${h.provider}: ${h.models.step} (fixes: ${h.models.fix})` : `${h.provider}`;
+    $("llm-info").textContent = h.models && h.models.step ? h.models.step : `${h.provider}`;
+    $("llm-info").title = h.models && h.models.step ? `${h.provider}: ${h.models.step} (fixes: ${h.models.fix})` : "";
     $("health").hidden = !missing.length;
-    $("health").textContent = missing.length ? `Not available: ${missing.join("; ")}.` : "";
+    $("health").innerHTML = missing.length ? `<b>Not available:</b> ${esc(missing.join("; "))}.` : "";
   } catch (e) {
     $("health").hidden = false;
-    $("health").textContent = `Server not reachable: ${e.message}`;
+    $("health").innerHTML = `<b>Server not reachable:</b> ${esc(e.message)}`;
   }
 }
 
@@ -73,6 +88,7 @@ async function refresh() {
   if (!current) return;
   state = await api(`/api/projects/${enc(current)}`);
   $("project-title").textContent = state.name;
+  $("stage-eyebrow").textContent = state.name;
   $("project-actions").hidden = false;
   const busy = STEPS.some((s) => state.steps[s].status === "running");
   $("rename-project").disabled = busy;
@@ -92,9 +108,11 @@ function currentStep() {
 function renderSteps() {
   $("steps").innerHTML = STEPS.map((s) => {
     const st = state.steps[s].status;
-    return `<li data-step="${s}" class="${s === shownStep ? "current" : ""}">${TITLES[s]}` +
-      `<span class="chip ${st}">${st.replace("_", " ")}</span></li>`;
+    return `<li data-step="${s}" class="${s === shownStep ? "current" : ""}"><span class="num">0${STEPS.indexOf(s) + 1}</span>` +
+      `<span class="name">${NAMES[s]}</span>${chip(st)}</li>`;
   }).join("");
+  const done = STEPS.filter((s) => state.steps[s].status === "approved").length;
+  $("steps-count").textContent = `${done} of ${STEPS.length} approved`;
   for (const li of $("steps").querySelectorAll("li")) li.onclick = () => { shownStep = li.dataset.step; refresh(); };
 }
 
@@ -102,13 +120,16 @@ function renderSteps() {
 function renderGate() {
   const s = state.steps[shownStep];
   const g = s.gate || {};
-  $("gate-title").textContent = TITLES[shownStep];
+  $("gate-title").textContent = NAMES[shownStep];
+  $("stage-title").textContent = NAMES[shownStep];
+  $("stage-sub").textContent = `Step ${STEPS.indexOf(shownStep) + 1} of ${STEPS.length}: ${(STATUS[s.status] || [s.status])[0].toLowerCase()}`;
   $("gate-summary").textContent = s.summary || "";
   const u = g.usage;
-  $("gate-usage").textContent = u ? `${u.input_tokens + u.cache_read_input_tokens} input, ${u.output_tokens} output tokens` +
-    (u.cost_usd !== undefined ? `, about $${u.cost_usd.toFixed(2)}` : "") : "";
+  $("gate-usage").textContent = u && u.cost_usd !== undefined ? `Step cost about $${u.cost_usd.toFixed(2)}` : "";
+  $("gate-usage").title = u ? `${u.input_tokens + u.cache_read_input_tokens} input, ${u.output_tokens} output tokens` : "";
   $("gate-metrics").innerHTML = Object.entries(g.metrics || {}).map(([k, v]) =>
-    `<dt>${esc(k.replaceAll("_", " "))}</dt><dd>${esc(typeof v === "object" ? JSON.stringify(v) : v)}</dd>`).join("");
+    `<div class="tile"><span>${esc(k.replaceAll("_", " "))}</span><b>${esc(typeof v === "object" ? JSON.stringify(v) : v)}</b></div>`).join("");
+  renderStateRow(s);
   $("gate-problems").innerHTML = (s.problems || []).map((p) => `<li>${esc(p)}</li>`).join("");
   $("gate-charts").innerHTML = "";
   for (const ch of g.charts || []) $("gate-charts").appendChild(barChart(ch));
@@ -144,6 +165,30 @@ function renderGate() {
   $("gate-error").textContent = "";
 }
 
+// A calm line under the steps for every state but "running" (the live "Now:" line covers that one).
+const STATE_TEXT = { at_gate: ["Paused for your review", STATUS.at_gate[1]], waiting_human: ["Waiting for your answer", STATUS.waiting_human[1]],
+  failed: ["This step failed", STATUS.failed[1]], approved: ["Approved", STATUS.approved[1]], stale: ["Stale: an earlier step changed", STATUS.stale[1]],
+  pending: ["Not started", STATUS.pending[1]] };
+function renderStateRow(s) {
+  const row = $("state-row");
+  const [text, icon] = STATE_TEXT[s.status] || ["", ""];
+  row.hidden = s.status === "running" || !text;
+  row.innerHTML = `${icon}<span>${esc(text)}</span>`;
+}
+
+function setRunPill() {
+  const pill = $("run-pill");
+  const s = state && state.steps[currentStep()];
+  const st = s && s.status;
+  const name = state ? NAMES[currentStep()].toLowerCase() : "";
+  const text = { running: `Working on ${name}`, at_gate: `${NAMES[currentStep()]} ready for review`,
+    waiting_human: `Waiting for your answer: ${name}`, failed: `${NAMES[currentStep()]} failed` }[st];
+  pill.hidden = !text;
+  pill.className = `pill ${st === "running" ? "run" : st === "failed" ? "bad" : "warn"}`;
+  const secs = st === "running" ? sinceSecs() : null;
+  pill.textContent = text ? text + (secs !== null ? `, ${elapsed(secs)}` : "") : "";
+}
+
 // ---------- activity: what the step did and what it is doing now ----------
 const hhmmss = (t) => (t || "").slice(11, 19);
 async function renderActivity() {
@@ -152,7 +197,8 @@ async function renderActivity() {
   } catch {
     act_ = null;
   }
-  $("project-cost").textContent = act_ ? `${state.name}: about ${money(act_.project_cost_usd)} spent so far` : "";
+  $("project-cost").textContent = act_ ? `${money(act_.project_cost_usd)} spent` : "";
+  $("project-cost").hidden = !act_;
   const lines = act_?.lines || [];
   const running = state.steps[shownStep].status === "running";
   $("activity").hidden = !lines.length;
@@ -168,21 +214,26 @@ async function renderActivity() {
 }
 
 // The "Now:" line ticks every second while the step runs, so a long tool call still looks alive.
+function sinceSecs() {
+  const w = act_?.waiting_on;
+  const since = w ? w.t : act_?.last_t;
+  return since ? (Date.now() - new Date(since).getTime()) / 1000 : null;
+}
 function tickNow() {
+  if (state) setRunPill();
   const running = !!state && state.steps[shownStep]?.status === "running";
   $("now").hidden = !running;
   if (!running) return;
   const w = act_?.waiting_on;
-  const since = w ? w.t : act_?.last_t;
-  const secs = since ? (Date.now() - new Date(since).getTime()) / 1000 : null;
-  const what = w ? w.label : "thinking about the next move";
-  $("now-text").textContent = `Now: ${what}` + (secs !== null ? `, ${elapsed(secs)}` : "");
+  const secs = sinceSecs();
+  $("now-text").textContent = `Now: ${w ? w.label : "thinking about the next move"}`;
+  $("now-time").textContent = secs !== null ? elapsed(secs) : "";
 }
 setInterval(tickNow, 1000);
 
 // One-series column chart (SVG): blue columns, 4 px rounded tops, square at the baseline, hairline grid,
 // a tooltip per column. The table below the chart is its table view.
-const BAR = "#257de0", GRID = "#e1e4e8", INK = "#656d76";
+const BAR = "#4f8a6c", GRID = "#e3e5de", INK = "#66706a";
 function barChart(ch) {
   const W = 370, H = 170, NS = "http://www.w3.org/2000/svg";
   const L = barLayout(ch.values, W, H);
@@ -286,17 +337,25 @@ async function getJson(rel) {
   try { return await api(fileUrl(rel)); } catch { return null; }
 }
 
+let viewMode = "3d", viewModeStep = null;
 async function renderViewer() {
   const g = state.steps[shownStep].gate || {};
-  const plan = shownStep === "drawing" && (g.images || [])[0];
+  const planImg = ((state.steps.drawing.gate || {}).images || [])[0];
+  if (viewModeStep !== shownStep) { viewModeStep = shownStep; viewMode = shownStep === "drawing" ? "plan" : "3d"; }
+  const plan = viewMode === "plan" && planImg;
+  $("view-3d").classList.toggle("active", !plan);
+  $("view-plan").classList.toggle("active", !!plan);
+  $("view-plan").disabled = !planImg;
   $("plan").hidden = !plan;
   $("viewer").hidden = !!plan;
   $("legend").hidden = !!plan;
   $("viewer-tools").hidden = !!plan;
   if (plan) {
-    $("plan").src = fileUrl(plan);
+    $("plan").src = fileUrl(planImg);
     return;
   }
+  $("viewer-tools").hidden = !g.glb;
+  $("legend").hidden = !g.glb;
   if (!g.glb) {
     viewer.clear();
     return;
@@ -319,6 +378,7 @@ async function renderViewer() {
   }
   viewer.setYields(panels, g.yields ? await getJson(g.yields) : null);
   setSun();
+  $("sunpath-toggle").hidden = !sunpath;
 }
 
 // When the shown step last produced its result: a new run or fix gives the glb a new URL.
@@ -402,6 +462,7 @@ function wireProjectActions() {
 // ---------- lessons tab ----------
 async function loadLessons() {
   const rows = (await api("/api/lessons")).filter((l) => !l.retired);
+  $("lesson-count").textContent = rows.length || "";
   $("lessons-table").querySelector("tbody").innerHTML = rows.map((l) => `<tr data-id="${esc(l.id)}">` +
     `<td>${esc(l.rule)}</td><td>${esc(l.step)}</td><td>${esc(l.scope)}</td><td>${esc(l.project)}</td>` +
     `<td>${esc(l.surface)}</td><td>${esc(l.kind)}</td>` +
@@ -424,14 +485,47 @@ async function loadLessons() {
 }
 
 function wireTabs() {
-  for (const b of document.querySelectorAll("nav .tab")) {
+  for (const b of document.querySelectorAll(".tabs .tab")) {
     b.onclick = () => {
-      for (const x of document.querySelectorAll("nav .tab")) x.classList.toggle("active", x === b);
-      $("work").hidden = b.dataset.tab !== "work";
+      for (const x of document.querySelectorAll(".tabs .tab")) x.classList.toggle("active", x === b);
+      $("workflow").hidden = b.dataset.tab !== "work";
       $("lessons").hidden = b.dataset.tab !== "lessons";
+      $("dock").hidden = b.dataset.tab !== "work";
       if (b.dataset.tab === "lessons") loadLessons();
     };
   }
+}
+
+// Both side panels collapse to a thin rail so the 3D view can fill the screen; the choice is remembered.
+function wirePanels() {
+  const set = (side, collapsed) => {
+    $("work").classList.toggle(`${side}-collapsed`, collapsed);
+    localStorage.setItem(`pb-${side}-collapsed`, collapsed ? "1" : "0");
+  };
+  for (const side of ["left", "right"]) {
+    $(`collapse-${side}`).onclick = () => set(side, true);
+    $(`expand-${side}`).onclick = () => set(side, false);
+    set(side, localStorage.getItem(`pb-${side}-collapsed`) === "1");
+  }
+}
+
+function wireStage() {
+  $("view-3d").onclick = () => { viewMode = "3d"; if (state) renderViewer(); };
+  $("view-plan").onclick = () => { viewMode = "plan"; if (state) renderViewer(); };
+  $("sunpath-toggle").onclick = () => {
+    const on = !$("sunpath-toggle").classList.contains("on");
+    $("sunpath-toggle").classList.toggle("on", on);
+    $("sunpath-toggle").setAttribute("aria-pressed", String(on));
+    $("sunpath-toggle").textContent = on ? "Sun path on" : "Sun path off";
+    viewer.setShowDome(on);
+  };
+  $("reset-view").onclick = () => viewer.frame(!!viewer.sunpath);
+  $("fullscreen").onclick = () => {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else document.querySelector(".centre").requestFullscreen();
+  };
+  $("menu-toggle").onclick = (ev) => { ev.stopPropagation(); $("menu-list").hidden = !$("menu-list").hidden; };
+  document.addEventListener("click", () => { $("menu-list").hidden = true; });
 }
 
 // ---------- start ----------
@@ -443,7 +537,10 @@ wireGate();
 wireProjectActions();
 wireForms();
 wireTabs();
+wirePanels();
+wireStage();
 health();
+api("/api/lessons").then((r) => { $("lesson-count").textContent = r.filter((l) => !l.retired).length || ""; }).catch(() => {});
 loadProjects().then(() => {
   // A link like /#project=yugee-run opens that project (autorun.py sends the browser there).
   const name = projectFromHash(location.hash);

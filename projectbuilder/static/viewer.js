@@ -21,7 +21,7 @@ export class Viewer {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(this.renderer.domElement);
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0xeef1f5);
+    this.scene.background = new THREE.Color(0xe9ede6);
     this.camera = new THREE.PerspectiveCamera(45, 1, 0.1, 5000);
     this.camera.position.set(30, 25, 30);
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
@@ -36,6 +36,7 @@ export class Viewer {
     this.sunMarker.visible = false;
     this.scene.add(this.sunMarker);
     this.framedDome = false;
+    this.showDome = true;
     this.ground = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.ShadowMaterial({ opacity: 0.25 }));
     this.ground.rotation.x = -Math.PI / 2;
     this.ground.receiveShadow = true;
@@ -223,7 +224,15 @@ export class Viewer {
     for (const p of compassPoints(r * 1.08, this.northDeg)) {
       this.dome.add(this.label(p.label, new THREE.Vector3(...p.pos).add(this.center), r * 0.12));
     }
+    this.dome.visible = this.showDome;
     this.scene.add(this.dome);
+  }
+
+  // The dome and the sun marker can be hidden; the sun light and its shadows stay.
+  setShowDome(on) {
+    this.showDome = on;
+    if (this.dome) this.dome.visible = on;
+    this.placeSun();
   }
 
   // Light from the sun's position for that day and decimal hour; a high default sun when unknown.
@@ -245,7 +254,7 @@ export class Viewer {
     this.sun.visible = up;
     this.sun.position.copy(this.center).add(new THREE.Vector3(...d).multiplyScalar(this.size * 2));
     const shown = !!(this.sunpath && this.day && this.sunpath.days[this.day]);
-    this.sunMarker.visible = up && shown;
+    this.sunMarker.visible = up && shown && this.showDome;
     this.sunMarker.position.copy(this.center).add(new THREE.Vector3(...d).multiplyScalar(this.size * 1.5));
     this.sunMarker.scale.setScalar(this.size * 0.03);
     this.sun.target.position.copy(this.center);

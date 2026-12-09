@@ -173,7 +173,7 @@ def test_plan_view_hides_the_3d_legend_and_tools():
 def test_gate_charts_are_drawn_as_svg_bars():
     js = read("app.js")
     assert "function barChart(" in js and "g.charts" in js
-    assert "#257de0" in js            # the default single-series blue
+    assert "#4f8a6c" in js            # the single-series green
     assert re.search(r"Math\.min\(24,", read("sunmath.js"))   # columns capped at 24 px
 
 
