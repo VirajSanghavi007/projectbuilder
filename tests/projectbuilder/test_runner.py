@@ -324,7 +324,12 @@ def test_usage_logged_per_step(env):
 def test_steps_run_one_at_a_time_per_project(env):
     pipe, _ = make(env, [finish("a"), finish("b")])
     f1 = pipe.run_step("drawing")
-    f2 = pipe.rerun("drawing")
+    try:                                   # queued behind the run, or refused once the worker marks it running
+        f2 = pipe.rerun("drawing")
+    except ValueError as e:
+        assert "running" in str(e)
+        f1.result()
+        f2 = pipe.rerun("drawing")
     f1.result()
     f2.result()
     assert st(env, "drawing")["summary"] == "b"

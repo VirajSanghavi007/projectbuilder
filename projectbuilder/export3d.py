@@ -1,5 +1,5 @@
 """model.json (and imported BIPV panels) -> a trimesh scene -> model.glb (Blender, the viewer), model.obj and
-model.dae (SketchUp).
+model.dae (SketchUp). export_all asks the model's type for the scene; model_scene below is walls_roofs'.
 
 Geometry follows what the Revit build makes from the same model: walls and glass are boxes along their centre
 line from base to top, slabs are the outline 150 mm thick under the slab top, roofs are the outline lifted onto
@@ -93,10 +93,15 @@ def model_scene(model: dict, panels=()) -> trimesh.Scene:
 
 
 def export_all(model: dict, panels, out_dir: Path) -> dict[str, Path]:
+    """The model's type draws the scene (walls_roofs: model_scene above); the three files are written here."""
+    from projectbuilder import modeltypes
+    return write_scene(modeltypes.for_model(model).scene(model, panels), out_dir)
+
+
+def write_scene(sc: trimesh.Scene, out_dir: Path) -> dict[str, Path]:
     from trimesh.exchange.dae import export_collada
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    sc = model_scene(model, panels)
     files = {"glb": out_dir / "model.glb", "obj": out_dir / "model.obj", "dae": out_dir / "model.dae"}
     files["glb"].write_bytes(sc.export(file_type="glb"))
     obj = sc.export(file_type="obj")

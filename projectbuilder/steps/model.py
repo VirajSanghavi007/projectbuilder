@@ -1,8 +1,9 @@
 """Step 2: the 3D model.
 
-Revit build from step 1's model.json (dynamo/maitri_revit.py, headless through RevitRunner), readback of the
-saved .rvt (dynamo/maitri_readback.py), the readback compared with the model (verify_maitri.check_revit), and the
-same model exported as .glb / .obj / .dae (export3d). Outputs go in projects/<name>/model/. Without Revit
+Revit build from step 1's model.json, readback of the saved .rvt and the readback compared with the model, each
+done by the model's type (projectbuilder/modeltypes: walls_roofs runs dynamo/maitri_revit.py and
+maitri_readback.py and verify_maitri.check_revit), and the same model exported as .glb / .obj / .dae (export3d,
+from the type's scene). Outputs go in projects/<name>/model/. Without Revit
 (ctx.revit is None) only the exports are made and the gate says so.
 """
 
@@ -11,13 +12,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from projectbuilder import modeltypes
 from projectbuilder.agent import Tool, obj_schema
 
-from . import ROOT, StepContext, StepSpec, empty_gate
+from . import StepContext, StepSpec, empty_gate
 
 STEP = "model"
-BUILD_SCRIPT = ROOT / "dynamo" / "maitri_revit.py"
-READBACK_SCRIPT = ROOT / "dynamo" / "maitri_readback.py"
 NO_REVIT = "Revit is not available on this machine (pyRevit missing): only the .glb, .obj and .dae are made"
 
 
@@ -29,71 +29,35 @@ def _read_json(p: Path, default=None):
     return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else default
 
 
-def _model_path(ctx: StepContext) -> Path:
+def _model(ctx: StepContext) -> dict:
     p = ctx.project.step_dir("drawing") / "model.json"
     if not p.is_file():
         raise FileNotFoundError("no drawing/model.json: step 1 must build the model first")
-    return p
-
-
-def _clad_mm(ctx) -> float:
-    clad = ctx.project.params.get("clad")
-    return float(clad["thickness"]) if clad else 0.0
-
-
-def _revit(ctx):
-    if ctx.revit is None:
-        raise RuntimeError(NO_REVIT)
-    return ctx.revit
+    return _read_json(p)
 
 
 def failed_steps(build: dict) -> list[dict]:
-    return [{"step": k, "error": v[:1500]} for k, v in build.items()
-            if isinstance(v, str) and v.startswith("ERROR")]
+    from projectbuilder.modeltypes._common import failed_steps as fs
+    return fs(build)
 
 
-# ---------- tools ----------
+# ---------- tools: each runs the model type's own code (walls_roofs: maitri_revit.py, ...) ----------
 
 def build_revit(ctx: StepContext, _=None) -> dict:
-    rv = _revit(ctx)
-    d = _dir(ctx)
-    g = {"MODEL": str(_model_path(ctx)), "DWG": str(ctx.project.input_dwg().resolve()),
-         "RVT": str(d / "model.rvt"), "RESULT": str(d / "build.json"), "CHECKS": str(d),
-         "CLAD": ctx.project.params.get("clad")}
-    build = rv.run(BUILD_SCRIPT, g, d / "build.json")
-    return {"failed_steps": failed_steps(build), "counts": build.get("counts"),
-            "revit_fixes": build.get("revit_fixes"), "rvt": g["RVT"]}
+    return modeltypes.for_model(_model(ctx)).build_revit(ctx, _dir(ctx))
 
 
 def readback_revit(ctx: StepContext, _=None) -> dict:
-    rv = _revit(ctx)
-    d = _dir(ctx)
-    if not (d / "model.rvt").is_file():
-        raise FileNotFoundError("no model/model.rvt: call build_revit first")
-    rb = rv.run(READBACK_SCRIPT, {"RVT": str(d / "model.rvt"), "OUT": str(d / "readback.json")},
-                d / "readback.json")
-    if "error" in rb:
-        raise RuntimeError("readback failed in Revit:\n" + str(rb["error"])[-1500:])
-    return {"walls": len(rb["walls"]), "floors": len(rb["floors"]), "roofs": len(rb["roofs"]),
-            "linked": any(x.get("linked") for x in rb.get("link", []))}
+    return modeltypes.for_model(_model(ctx)).readback_revit(ctx, _dir(ctx))
 
 
 def verify_revit(ctx: StepContext, _=None) -> dict:
-    import verify_maitri as vm
-    d = _dir(ctx)
-    rb = _read_json(d / "readback.json")
-    if rb is None:
-        raise FileNotFoundError("no model/readback.json: call readback_revit first")
-    model = _read_json(_model_path(ctx))
-    rep = vm.check_revit(model, rb, clad_mm=_clad_mm(ctx))
-    (d / "revit_check.json").write_text(json.dumps(rep, indent=1), encoding="utf-8")
-    return {"problems": rep["problems"][:30], "notes": rep["notes"],
-            "walls": {"model": rep["walls"]["model"], "revit": rep["walls"]["revit"]}}
+    return modeltypes.for_model(_model(ctx)).verify_revit(ctx, _dir(ctx))
 
 
 def export_3d(ctx: StepContext, _=None) -> dict:
     from projectbuilder import export3d
-    files = export3d.export_all(_read_json(_model_path(ctx)), [], _dir(ctx))
+    files = export3d.export_all(_model(ctx), [], _dir(ctx))
     return {"files": {k: str(v) for k, v in files.items()}}
 
 
@@ -106,9 +70,10 @@ def tools(ctx: StepContext) -> list[Tool]:
     return [
         t("build_revit", "Build model/model.rvt in Revit from step 1's model.json (2 to 5 minutes). Returns "
           "the Revit steps that failed, with their error.", build_revit),
-        t("readback_revit", "Read walls, floors, roofs and the DWG link back out of model.rvt.", readback_revit),
-        t("verify_revit", "Compare the readback with model.json: wall ends, widths, heights, slabs, roofs, link.",
-          verify_revit),
+        t("readback_revit", "Read the model's elements back out of model.rvt (walls_roofs: walls, floors, roofs "
+          "and the DWG link).", readback_revit),
+        t("verify_revit", "Compare the readback with model.json (walls_roofs: wall ends, widths, heights, slabs, "
+          "roofs, link).", verify_revit),
         t("export_3d", "Write model.glb (viewer, Blender), model.obj and model.dae (SketchUp).", export_3d),
     ]
 

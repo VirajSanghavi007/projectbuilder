@@ -4,7 +4,7 @@
     importer.load(path, model)          -> panels lifted onto the model (the only reader of the import format)
 """
 
-from projectbuilder.steps.drawing import COMPONENT_KINDS as KINDS  # one kind list for every step
+from projectbuilder.modeltypes import COMPONENT_KINDS as KINDS  # one kind list for every step
 
 HOST_KIND = {"roof_tiles": "roof", "spandrel": "wall", "facade": "wall", "fins": "wall", "louvers": "wall",
              "railing": "slab", "floor": "slab"}

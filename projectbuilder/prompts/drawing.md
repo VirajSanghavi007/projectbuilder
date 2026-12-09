@@ -7,6 +7,8 @@ comes from the tools that read the drawing; you only choose parameters, and set_
 Work in this order:
 
 1. Call `dwg_to_dxf`, then `list_layers` and `read_labels` before deciding anything.
+   Then call `detect_model_type`: it ranks the model types for this drawing (only `walls_roofs` today) and
+   lists each type's parameter keys. Use only the chosen type's keys with `set_params`.
 2. Propose a layer map from the layer list: which layers hold walls (hatches or closed polylines, set
    `wall_from`), glass, stone, and roofs (`roof_layers`). If a layer's role is unclear from its name, counts and
    sample texts, call `ask_human` with the candidates instead of guessing. Set the map with `set_params`. If the

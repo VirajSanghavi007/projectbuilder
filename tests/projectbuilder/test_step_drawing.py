@@ -48,8 +48,8 @@ LM = {"layer_map": {"wall": ["W"], "glass": [], "stone": []}}
 def test_spec_registered_with_all_tools(tmp_path):
     ctx = _ctx(tmp_path)
     assert SPECS["drawing"].name == "drawing" and SPECS["drawing"].title
-    assert set(_tools(ctx)) == {"dwg_to_dxf", "list_layers", "read_labels", "set_params", "clean_roofs",
-                                "roof_offset_fit", "build_model", "verify_drawing", "render_plan"}
+    assert set(_tools(ctx)) == {"dwg_to_dxf", "list_layers", "detect_model_type", "read_labels", "set_params",
+                                "clean_roofs", "roof_offset_fit", "build_model", "verify_drawing", "render_plan"}
 
 
 def test_set_params_rejects_unknown_and_bad_types(tmp_path):
