@@ -9,3 +9,4 @@
 *.dwg
 __pycache__/
 .pytest_cache/
+.venv-lbt/

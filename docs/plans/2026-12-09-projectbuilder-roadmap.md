@@ -19,7 +19,7 @@ Changes and Additional Feature Integration, in the order to do them (1 to 6 are 
 13) Auto-prompting: for every DWG, draft the prompt from a summary of the drawing and of what the app can build; the person approves or edits it; if no model type fits, the app says what is missing
 14) Real panel component format: step 3 reads a stand-in JSON format we invented, and it has to be replaced or converted once Soham's real file is known
 15) Match the panel areas to the cleaned 3D model after the 2D to 3D conversion (Soham), once his file format is known
-16) Shading: generation is unshaded today, so the yield is too high wherever a roof or nearby building blocks the sun; it needs at least self-shading before numbers go to a client
+16) Shading: done 2026-12-09, Honeybee-Radiance annual irradiance on the whole model (projectbuilder/radiance.py), unshaded PVGIS only as the fallback
 17) Backups and undo back to the last approved version of a model
 18) Log files and crash reports that users can send when something fails
 19) Lock a project while someone has it open so two people can't corrupt it

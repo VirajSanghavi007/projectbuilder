@@ -540,7 +540,8 @@ async function renderViewer() {
     $("sun-date").dataset.days = days.join("|");
     if (days.includes("Jun 21")) $("sun-date").value = "Jun 21";
   }
-  viewer.setYields(panels, g.yields ? await getJson(g.yields) : null);
+  viewer.setYields(panels, g.yields ? await getJson(g.yields) : null,
+                   g.panel_yields ? await getJson(g.panel_yields) : null);
   setSun();
   $("sunpath-toggle").hidden = !sunpath;
 }

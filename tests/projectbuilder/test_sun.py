@@ -16,6 +16,12 @@ from test_surfaces import house
 AMD = (23.0, 72.6, "Asia/Kolkata")
 
 
+@pytest.fixture(autouse=True)
+def no_radiance(monkeypatch):
+    """These tests cover the PVGIS path; test_radiance.py covers the shaded one."""
+    monkeypatch.setattr(ss, "RADIANCE_OK", lambda: False)
+
+
 @pytest.fixture(scope="module")
 def path():
     return sun.sun_path(*AMD)
@@ -296,3 +302,31 @@ def test_gate_has_a_monthly_bar_chart_matching_the_table(tmp_path, monkeypatch):
 def test_gate_without_yields_has_no_chart(tmp_path):
     ctx = _ctx(tmp_path, panels=[panel("a", "roof:R1")], params={})
     assert ss.gate(ctx)["charts"] == []
+
+
+# ---------- building-integrated mounting ----------
+
+def test_pvgis_asks_for_building_mounting_and_horizon():
+    get = FakeGet()
+    sun.pvgis_yield(23.0, 72.6, 90.0, 180.0, 1.0, get=get)
+    q = get.calls[0][1]
+    assert q["mountingplace"] == "building" and q["usehorizon"] == 1
+
+
+def test_cache_entries_from_another_mounting_are_not_reused(tmp_path):
+    cache = tmp_path / "c.json"
+    old_key = "23.0,72.6,8.0,180.0"                                  # pre-mounting key, free-standing yield
+    cache.write_text(json.dumps({old_key: {"kwh_year": 9999.0, "monthly": [1.0] * 12, "source": "PVGIS"},
+                                 old_key + ",free": {"kwh_year": 9999.0, "monthly": [1.0] * 12,
+                                                     "source": "PVGIS"}}))
+    get = FakeGet()
+    rows = sun.yields_per_surface([panel("a", "roof:R1")], [], 23.0, 72.6, cache, get=get)
+    assert len(get.calls) == 1 and rows[0]["kwh_per_kwp"] == pytest.approx(1600)
+    assert old_key + ",building" in json.loads(cache.read_text())
+
+
+def test_live_building_mounting_yields_less_than_free(pvgis_online, monkeypatch):
+    building = sun.pvgis_yield(23.0, 72.6, 8.0, 180.0, 1.0)
+    monkeypatch.setattr(sun, "MOUNTING", "free")
+    free = sun.pvgis_yield(23.0, 72.6, 8.0, 180.0, 1.0)
+    assert building["kwh_year"] < free["kwh_year"]

@@ -5,8 +5,9 @@
     clearsky_yield(lat, lon, tilt, azimuth, kwp) -> pvlib clear-sky estimate, the offline fallback
     yields_per_surface(panels, surfaces, ...)    -> one row per (surface, kind, panel orientation)
 
-Azimuth is degrees from north, clockwise (PVGIS "aspect" is 0 = south, -90 = east, 90 = west). Generation is
-unshaded: no self-shading from fins, overhangs or other blocks.
+Azimuth is degrees from north, clockwise (PVGIS "aspect" is 0 = south, -90 = east, 90 = west). PVGIS is asked for
+building-integrated mounting (no air behind the module, so it runs hotter and makes less) with the terrain horizon
+on. Generation is unshaded: no self-shading from fins, overhangs or other blocks.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ import httpx
 
 PVGIS_URL = "https://re.jrc.ec.europa.eu/api/v5_3/PVcalc"
 CLEAR_SKY = "clear-sky estimate"
+MOUNTING = "building"        # PVGIS mountingplace: "building" (BIPV, hotter) or "free" (open rack)
 DAYS = {"Mar 21": "03-21", "Jun 21": "06-21", "Sep 21": "09-21", "Dec 21": "12-21"}
 
 
@@ -55,7 +57,7 @@ def _aspect(azimuth: float) -> float:
 
 def pvgis_yield(lat, lon, tilt, azimuth, kwp, loss=14.0, get=httpx.get) -> dict:
     params = {"lat": lat, "lon": lon, "peakpower": kwp, "loss": loss, "angle": tilt,
-              "aspect": _aspect(azimuth), "outputformat": "json"}
+              "aspect": _aspect(azimuth), "mountingplace": MOUNTING, "usehorizon": 1, "outputformat": "json"}
     r = get(PVGIS_URL, params=params, timeout=30)
     r.raise_for_status()
     out = r.json()["outputs"]
@@ -79,7 +81,8 @@ def clearsky_yield(lat, lon, tilt, azimuth, kwp, pr=0.8, year=2026) -> dict:
 
 
 def _key(lat, lon, tilt, az) -> str:
-    return f"{round(lat, 2)},{round(lon, 2)},{round(tilt, 1)},{round(az, 1) % 360}"
+    # the mounting is in the key so yields cached under another mounting are never reused
+    return f"{round(lat, 2)},{round(lon, 2)},{round(tilt, 1)},{round(az, 1) % 360},{MOUNTING}"
 
 
 def yields_per_surface(panels, surfaces, lat, lon, cache_path: Path, get=httpx.get) -> list[dict]:

@@ -472,3 +472,16 @@ def test_every_step_can_be_cancelled_from_the_page():
     assert "/cancel`" in js and "data-cancel" in js and "confirm(" in js
     assert '"running", "waiting_human"].includes(st)' in js and '"cancelled"' in js
     assert re.search(r'cancelled: \["Cancelled"', js)
+
+
+@node
+def test_yield_by_panel_prefers_per_panel_rows():
+    panels = [{"id": "a", "surface": "roof:R1", "kind": "k"}, {"id": "b", "surface": "roof:R1", "kind": "k"}]
+    rows = [{"surface": "roof:R1", "kind": "k", "kwh_per_kwp": 1500}]
+    per = [{"id": "a", "kwh_per_kwp": 900}, {"id": "b", "kwh_per_kwp": 1400}]
+    got = run_node(f"return m.yieldByPanel({json.dumps(panels)}, {json.dumps(rows)}, {json.dumps(per)});")
+    assert got == {"values": {"a": 900, "b": 1400}, "min": 900, "max": 1400}
+    same = run_node(f"return m.yieldByPanel({json.dumps(panels)}, {json.dumps(rows)}, []);")
+    assert same["values"] == {"a": 1500, "b": 1500}
+    same = run_node(f"return m.yieldByPanel({json.dumps(panels)}, {json.dumps(rows)});")
+    assert same["values"] == {"a": 1500, "b": 1500}

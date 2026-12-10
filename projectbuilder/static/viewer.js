@@ -132,8 +132,8 @@ export class Viewer {
     this.drawLegend();
   }
 
-  setYields(panels, rows) {
-    this.yields = panels && rows ? yieldByPanel(panels, rows) : null;
+  setYields(panels, rows, perPanel = null) {
+    this.yields = panels && rows ? yieldByPanel(panels, rows, perPanel) : null;
     this.applyColors();
   }
 

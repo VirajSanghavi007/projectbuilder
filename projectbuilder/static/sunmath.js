@@ -60,7 +60,16 @@ function round(v) {
 }
 
 // kWh per kWp for each panel id, from the step 4 rows of its surface and kind (mean if several rows).
-export function yieldByPanel(panels, rows) {
+// perPanel: sun/panel_yields.json rows (id, kwh_per_kwp), shaded per panel; they win over the surface average.
+export function yieldByPanel(panels, rows, perPanel = null) {
+  if (perPanel && perPanel.length) {
+    const byId = {};
+    for (const r of perPanel) byId[r.id] = r.kwh_per_kwp;
+    const values = {};
+    for (const p of panels) if (byId[p.id] !== undefined) values[p.id] = byId[p.id];
+    const v = Object.values(values);
+    return { values, min: v.length ? Math.min(...v) : 0, max: v.length ? Math.max(...v) : 0 };
+  }
   const sums = {};
   for (const r of rows) {
     const k = `${r.surface}|${r.kind}`;
