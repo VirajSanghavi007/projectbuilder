@@ -160,7 +160,7 @@ def test_dome_through_steps_1_and_2(tmp_path):
     assert not (d / "read.png").exists() and json.loads((d / "specials.json").read_text()) == ["dome_glazing"]
     assert dr.check(ctx) == []
     g = SPECS["drawing"].gate(ctx)
-    assert g["metrics"]["dome_glazing.panes"] == 20 and g["metrics"]["specials"] == ["dome_glazing"]
+    assert g["metrics"]["dome_glazing.panes"] == 8 and g["metrics"]["specials"] == ["dome_glazing"]
     assert g["images"][0] == "drawing/read_dome_glazing.png"
     model = json.loads((d / "model.json").read_text())
     assert all(w["special"] == "dome_glazing" for w in model["walls"]) and len(model["walls"]) == 8
@@ -169,7 +169,7 @@ def test_dome_through_steps_1_and_2(tmp_path):
     files = _tools(ctx, "model")["export_3d"].fn({})["files"]
     import trimesh
     sc = trimesh.load(files["glb"])
-    assert sum(n.startswith("glass_G") for n in sc.geometry) == 20 and mo.check(ctx) == []
+    assert sum(n.startswith("glass_G") for n in sc.geometry) == 8 and mo.check(ctx) == []
 
 
 def test_specials_empty_list_turns_the_dome_off(tmp_path):
@@ -188,7 +188,7 @@ class FakeRevit:
         self.calls.append((Path(script).name, dict(globals_)))
         if Path(script).name == "maitri_revit.py":
             Path(globals_["RVT"]).write_text("rvt")
-            out = {"counts": {"walls": 8, "shapes": 20}, "done": True}
+            out = {"counts": {"walls": 8, "shapes": 8}, "done": True}
             Path(globals_["RESULT"]).write_text(json.dumps(out))
         else:
             meshes = json.loads(Path(globals_["RVT"]).with_name("meshes.json").read_text())["meshes"]
@@ -214,11 +214,11 @@ def test_revit_gets_the_meshes_and_verify_counts_the_shapes(tmp_path, monkeypatc
     t = _tools(ctx, "model")
     t["build_revit"].fn({})
     meshes = json.loads(Path(seen["build_revit"]["MESHES"]).read_text())["meshes"]
-    assert len(meshes) == 20 and {m["category"] for m in meshes} == {"dome_glazing"}
-    assert t["readback_revit"].fn({})["shapes"] == 19
+    assert len(meshes) == 8 and {m["category"] for m in meshes} == {"dome_glazing"}
+    assert t["readback_revit"].fn({})["shapes"] == 7
     rep = t["verify_revit"].fn({})
-    assert rep["shapes"] == {"model": 20, "revit": 19}
-    assert any("1 of 20 shapes" in p for p in rep["problems"])
+    assert rep["shapes"] == {"model": 8, "revit": 7}
+    assert any("1 of 8 shapes" in p for p in rep["problems"])
 
 
 # ---------- the real Yugee sheet through the steps ----------
@@ -238,11 +238,13 @@ def test_yugee_through_steps_1_and_2(tmp_path, accoreconsole_available):
     assert rep["problems"] == [], rep["problems"]
     assert dr.check(ctx) == []
     g = SPECS["drawing"].gate(ctx)
-    assert g["metrics"]["dome_glazing.panes"] == 162 and 650 < g["metrics"]["dome_glazing.glass_m2"] < 780
+    assert g["metrics"]["dome_glazing.panes"] == 80 and 650 < g["metrics"]["dome_glazing.glass_m2"] < 780
     files = _tools(ctx, "model")["export_3d"].fn({})["files"]
     assert Path(files["glb"]).stat().st_size > 20000 and mo.check(ctx) == []
-
-
+
+
+
+
 def test_check_levels_without_a_slab_level():
     import verify_maitri as vm
     labels = {"toc": {150: 3}, "bottom_of_slab": [], "roof_angle": []}

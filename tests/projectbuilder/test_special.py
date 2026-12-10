@@ -181,14 +181,15 @@ def test_dome_needs_enough_panes_unless_named(dome_raw):
 
 
 def test_yugee_parity_on_the_made_up_dome(dome_raw):
-    model, contents = special.apply(dome_raw, {}, _general(dome_raw, {}))
+    drawn = {"layout": "drawing"}                                      # the old skylight kept the drawn panes
+    model, contents = special.apply(dome_raw, drawn, _general(dome_raw, drawn))
     part = model["special"]["dome_glazing"]
     assert part["levels"] == {"base": 1000.0, "curb_top": 1500.0, "spring": 2000.0, "crown": 3000.0}
     assert len(part["glazing"]) == 20 and part["centre"] == [0.0, 0.0]
     assert model["origin_in_drawing"] == list(sh.PLAN_CENTRE)
     assert len(model["walls"]) == 8                                    # curb ring and glass band
     assert dg.part_z(part, 0, 0) == pytest.approx(3000) and dg.part_z(part, 2000, 0) == pytest.approx(2000)
-    assert dg.verify(dome_raw, model, part, {})["problems"] == []
+    assert dg.verify(dome_raw, model, part, drawn)["problems"] == []
     assert contents["specials"]["dome_glazing"]["problems"] == []
 
 
@@ -197,7 +198,7 @@ def test_dome_beside_a_house_moves_into_the_house_frame(dome_raw):
     raw = copy.deepcopy(dome_raw)
     raw["outlines"].append({"id": "H1", "layer": "PLANTER", "kind": "lwpolyline", "closed": True, "entity": -1,
                             "pts": gh.rect(600, 0, 1000, 1000)})
-    params = {"layer_roles": {"PLANTER": "solid"}}
+    params = {"layer_roles": {"PLANTER": "solid"}, "layout": "drawing"}
     model, _ = special.apply(raw, params, _general(raw, params))
     part = model["special"]["dome_glazing"]
     ox, oy = model["origin_in_drawing"]
@@ -211,12 +212,12 @@ def test_dome_gate_scene_and_render(dome_raw, tmp_path):
     model, _ = special.apply(dome_raw, {}, _general(dome_raw, {}))
     part = model["special"]["dome_glazing"]
     g = dg.gate(model, part)
-    assert g["metrics"]["panes"] == 20 and g["tables"][0]["title"] == "Dome levels (mm)"
+    assert g["metrics"]["panes"] == 8 and g["tables"][0]["title"] == "Dome levels (mm)"   # trapezium layout
     meshes = dg.scene(model, part)
-    assert len(meshes) == 20 and all(m.is_volume or len(m.faces) for _, m, _ in meshes)
+    assert len(meshes) == 8 and all(m.is_volume or len(m.faces) for _, m, _ in meshes)
     top = max(m.bounds[1][1] for _, m, _ in meshes)                   # glTF Y-up: height is y, in m
     assert top == pytest.approx(3.0, abs=0.2)
-    assert dg.render(model, part, tmp_path / "read_dome.png")["panes"] == 20
+    assert dg.render(model, part, tmp_path / "read_dome.png")["panes"] == 8
     assert (tmp_path / "read_dome.png").stat().st_size > 5000
 
 
@@ -237,7 +238,8 @@ def test_yugee_parity(yugee_dxf_available):
     """General + dome_glazing on the real Yugee sheet gives what skylight gave."""
     want = SKYLIGHT_YUGEE
     raw = read.read_drawing(yugee_dxf_available)
-    model, contents = special.apply(raw, {}, _general(raw, {}))
+    drawn = {"layout": "drawing"}                                      # the old skylight kept the drawn panes
+    model, contents = special.apply(raw, drawn, _general(raw, drawn))
     part = model["special"]["dome_glazing"]
     assert len(part["glazing"]) == want["panes"]
     assert part["glass_m2"] == pytest.approx(want["glass_m2"], rel=0.01)
@@ -246,7 +248,7 @@ def test_yugee_parity(yugee_dxf_available):
     assert part["size"] == pytest.approx(want["size"], abs=10)
     for k, v in want["levels"].items():
         assert part["levels"][k] == pytest.approx(v, abs=10)
-    assert dg.verify(raw, model, part, {})["problems"] == []
+    assert dg.verify(raw, model, part, drawn)["problems"] == []
 
 
 def test_a_claim_with_no_ids_claims_nothing(house_raw, monkeypatch):

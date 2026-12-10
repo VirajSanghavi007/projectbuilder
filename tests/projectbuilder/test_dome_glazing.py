@@ -24,6 +24,11 @@ def raw(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def built(raw):
+    return sk.make_model(raw, {"layout": "drawing"})
+
+
+@pytest.fixture(scope="module")
+def trap(raw):
     return sk.make_model(raw, {})
 
 
@@ -44,6 +49,8 @@ def _square(x0, y0, s, layer="GLASS"):
     ("glass_thickness", 1001, False), ("curb_width", 190, True), ("curb_width", -1, False),
     ("oculus_radius", 0, True), ("oculus_radius", 50000, True), ("oculus_radius", -1, False),
     ("oculus_radius", 50001, False), ("oculus_radius", "big", False),
+    ("layout", "trapezium", True), ("layout", "drawing", True), ("layout", "triangle", False),
+    ("layout", None, False), ("pane_mm", 2770, True), ("pane_mm", 0, False), ("pane_mm", 20001, False),
 ])
 def test_check_param(key, value, ok):
     assert (sk.check_param(key, value) is None) == ok
@@ -252,7 +259,7 @@ def test_make_model_panes_are_cut_by_the_opening(built):
 
 
 def test_make_model_params(raw):
-    model, contents = sk.make_model(raw, {"glass_thickness": 12, "curb_width": 190, "oculus_radius": 0,
+    model, contents = sk.make_model(raw, {"layout": "drawing", "glass_thickness": 12, "curb_width": 190, "oculus_radius": 0,
                                           "sky_levels": {"base": 900}})
     assert {g["thickness"] for g in model["glazing"]} == {12}
     assert model["curb_width"] == 190 and model["oculus"] is None and contents["oculus_radius"] is None
@@ -267,13 +274,13 @@ def test_make_model_without_frame_uses_default_curb(tmp_path):
 
 def test_make_model_without_labels_or_section(raw):
     no_labels = dict(raw, levels=[])
-    model, contents = sk.make_model(no_labels, {})
+    model, contents = sk.make_model(no_labels, {"layout": "drawing"})
     assert model["surface"] is None and contents["rise_mm"] is None
     assert model["levels"] == {"base": 0.0, "curb_top": 780.0, "spring": 1780.0, "crown": None}
     assert contents["notes"] == ["no LEVEL labels: dome heights cannot be tied to levels",
                                  "no base level: the curb starts at 0", "no curb top level: assumed 780 mm"]
     no_section = dict(raw, glass_polys=[p for p in raw["glass_polys"] if p["layer"] == "GLASS"])
-    model, contents = sk.make_model(no_section, {})
+    model, contents = sk.make_model(no_section, {"layout": "drawing"})
     assert model["surface"] is None and contents["notes"] == [] and contents["has"]["profile"] is False
 
 
@@ -290,10 +297,10 @@ def test_make_model_without_panes_raises():
 def test_make_model_splits_a_pane_the_opening_cuts_in_two():
     raw = {"glass_polys": [{"layer": "g", "pts": [(-2000, -100), (2000, -100), (2000, 100), (-2000, 100)]}],
            "circles": [], "levels": [], "dimensions": []}
-    model, _ = sk.make_model(raw, {"oculus_radius": 500})
+    model, _ = sk.make_model(raw, {"layout": "drawing", "oculus_radius": 500})
     assert [g["id"] for g in model["glazing"]] == ["G001", "G001-2"]
     assert all(g["area_m2"] == pytest.approx(0.3, abs=0.01) for g in model["glazing"])
-    tiny, _ = sk.make_model(raw, {"oculus_radius": 1950})                 # two 50 x 200 mm leftovers: dropped
+    tiny, _ = sk.make_model(raw, {"layout": "drawing", "oculus_radius": 1950})                 # two 50 x 200 mm leftovers: dropped
     assert tiny["glazing"] == []
 
 
@@ -306,7 +313,7 @@ def test_make_model_glass_band_never_runs_downward(raw):
 # ---------- checks ----------
 
 def test_check_model_passes_on_the_made_up_dome(built, raw):
-    rep = sk.check_model(built[0], raw, {})
+    rep = sk.check_model(built[0], raw, {"layout": "drawing"})
     assert rep["problems"] == [] and rep["glass_overlap_pct"] == 100.0
     assert rep["notes"] == ["round opening of radius 700 mm at the centre is left open (no glass)",
                             "dome surface: the drawn profile along both centre lines, edges held at the spring height"]
@@ -321,7 +328,7 @@ def test_check_model_finds_each_problem(built, raw):
     model["surface"]["profile"][2][1] = 0.95
     bad_raw = dict(raw, dimensions=raw["dimensions"] + [[450.0, "500"]],
                    levels=raw["levels"] + [[2000.0, 0.0, 2200.0]])
-    rep = sk.check_model(model, bad_raw, {})
+    rep = sk.check_model(model, bad_raw, {"layout": "drawing"})
     p = rep["problems"]
     assert p[0].startswith("glass: the model covers only ") and rep["glass_overlap_pct"] < 95
     assert "base level is 900 but the drawing says 1000.0" in p
@@ -335,16 +342,16 @@ def test_check_model_finds_each_problem(built, raw):
 def test_check_model_level_tolerance(built, raw):
     model = copy.deepcopy(built[0])
     model["levels"]["curb_top"] = 1500.5
-    assert sk.check_model(model, raw, {})["problems"] == []
+    assert sk.check_model(model, raw, {"layout": "drawing"})["problems"] == []
     model["levels"]["curb_top"] = 1500.6
-    assert sk.check_model(model, raw, {})["problems"] == ["curb_top level is 1500.6 but the drawing says 1500.0"]
+    assert sk.check_model(model, raw, {"layout": "drawing"})["problems"] == ["curb_top level is 1500.6 but the drawing says 1500.0"]
     near = dict(raw, levels=raw["levels"] + [[2000.0, 0.0, 2160.0]])         # spread 60: no note
-    assert not any("disagree" in n for n in sk.check_model(built[0], near, {})["notes"])
+    assert not any("disagree" in n for n in sk.check_model(built[0], near, {"layout": "drawing"})["notes"])
 
 
 def test_check_model_without_surface_or_glazing(built, raw):
     model = dict(copy.deepcopy(built[0]), surface=None, glazing=[], oculus=None)
-    rep = sk.check_model(model, raw, {})
+    rep = sk.check_model(model, raw, {"layout": "drawing"})
     assert rep["glass_overlap_pct"] == 0.0
     assert rep["problems"][-1].startswith("no dome height")
     assert rep["notes"] == []
@@ -354,11 +361,11 @@ def test_check_model_overlap_threshold(built, raw):
     model = copy.deepcopy(built[0])
     tri = copy.deepcopy(built[0])
     tri["glazing"] = tri["glazing"][1:]                                    # G001 is a corner triangle: 3.5%
-    rep = sk.check_model(tri, raw, {})
+    rep = sk.check_model(tri, raw, {"layout": "drawing"})
     assert 96 < rep["glass_overlap_pct"] < 97 and rep["problems"] == []
     sq = copy.deepcopy(built[0])
     sq["glazing"] = [g for g in sq["glazing"] if g["id"] != "G002"]       # a whole square: 6.9%
-    rep = sk.check_model(sq, raw, {})
+    rep = sk.check_model(sq, raw, {"layout": "drawing"})
     assert 92 < rep["glass_overlap_pct"] < 94 and rep["problems"][0].startswith("glass: the model covers only")
 
 
@@ -377,3 +384,140 @@ def test_render_read(built, tmp_path):
 # ---------- step 2 ----------
 
 
+
+
+# ---------- trapezium layout (the default) ----------
+
+def _is_trapezium(outline) -> bool:
+    if len(outline) != 4:
+        return False
+    v = [(outline[(k + 1) % 4][0] - outline[k][0], outline[(k + 1) % 4][1] - outline[k][1]) for k in range(4)]
+    par = lambda a, b: abs(a[0] * b[1] - a[1] * b[0]) <= 1e-6 * math.hypot(*a) * math.hypot(*b)
+    return par(v[0], v[2]) or par(v[1], v[3])
+
+
+def test_surface_z_cloister():
+    s = {"kind": "cloister", "spring": 2000, "rise": 1000, "half_w": 2000, "half_d": 1000,
+         "profile": [[0, 1], [1, 0]]}
+    assert sk.surface_z(s, 0, 0) == 3000
+    assert sk.surface_z(s, 1000, 0) == 2500 and sk.surface_z(s, 0, 500) == 2500
+    assert sk.surface_z(s, 1000, 250) == 2500                              # max(0.5, 0.25): on the x band
+    assert sk.surface_z(s, 1000, 750) == 2250                              # max(0.5, 0.75)
+    assert sk.surface_z(s, 5000, 0) == 2000
+
+
+def test_ring_us():
+    assert sk.ring_us(0.2, 10000, 2000) == [0.2, 0.4, 0.6, 0.8, 1.0]
+    assert sk.ring_us(0.9, 10000, 2000) == [0.9, 1.0]                     # never fewer than one ring
+    assert sk.ring_us(0.5, 10000, 3000) == [0.5, 0.75, 1.0]               # 5000 / 3000 rounds to 2
+
+
+def test_trapezium_panes_cover_the_band_with_trapeziums_only():
+    from shapely.geometry import Polygon, box
+    from shapely.ops import unary_union
+    hw, hd, us = 4000.0, 3000.0, [0.25, 0.5, 0.75, 1.0]
+    panes = sk.trapezium_panes(hw, hd, us, 1000.0)
+    assert panes and all(_is_trapezium(p) for p in panes)
+    polys = [Polygon(p) for p in panes]
+    assert all(q.is_valid and q.area > 0 for q in polys)
+    assert sum(q.area for q in polys) == pytest.approx(unary_union(polys).area)          # no overlaps
+    want = box(-hw, -hd, hw, hd).difference(box(-0.25 * hw, -0.25 * hd, 0.25 * hw, 0.25 * hd))
+    assert unary_union(polys).symmetric_difference(want).area < 1.0
+    assert 0 in {round(y) for p in panes for x, y in p}                   # a mullion on the centre line
+
+
+def test_trapezium_panes_one_pane_on_a_short_band():
+    panes = sk.trapezium_panes(1000.0, 1000.0, [0.2, 1.0], 5000.0)
+    assert len(panes) == 4 and all(_is_trapezium(p) for p in panes)
+
+
+def test_trapezium_panes_keep_end_panes_wider_than_a_sliver():
+    panes = sk.trapezium_panes(5000.0, 5000.0, [0.3, 1.0], 1000.0)         # inner edge +-1500: mullions at 0, +-1000
+    east = sorted((p for p in panes if min(x for x, _ in p) >= 1499), key=lambda p: min(y for _, y in p))
+    inner = [sorted(y for x, y in p if abs(x - 1500) < 1) for p in east]
+    assert inner == [[-1500, -1000], [-1000, 0], [0, 1000], [1000, 1500]]
+    close = sk.trapezium_panes(5000.0, 5000.0, [0.21, 1.0], 1000.0)       # +-1050: +-1000 would leave 50 mm ends
+    east = [p for p in close if min(x for x, _ in p) >= 1049]
+    assert len(east) == 2
+
+
+def test_trapezium_layout_on_the_made_up_dome(trap, raw):
+    from shapely.geometry import Polygon
+    model, contents = trap
+    assert contents["layout"] == "trapezium" and model["layout"] == "trapezium" and contents["notes"] == []
+    assert model["glazing"] and all(_is_trapezium(g["outline"]) for g in model["glazing"])
+    assert model["oculus"] == {"centre": [0.0, 0.0], "radius": 700.0, "shape": "square", "half": [700.0, 700.0]}
+    s = model["surface"]
+    assert s["kind"] == "cloister" and s["profile"][-1] == [1.0, 0.0]
+    assert model["levels"]["crown"] == pytest.approx(sk.surface_z(s, 0, 0)) and model["levels"]["crown"] < 3000
+    assert sk.surface_z(s, 1985, 0) == pytest.approx(2000) and sk.surface_z(s, 1985, 1985) == pytest.approx(2000)
+    hole = Polygon([(-699, -699), (699, -699), (699, 699), (-699, 699)])
+    assert not any(Polygon(g["outline"]).intersects(hole) for g in model["glazing"])
+    assert contents["glass_m2"] == pytest.approx(3.97 ** 2 - 1.4 ** 2, abs=0.01)
+    rep = sk.check_model(model, raw, {})
+    assert rep["problems"] == [] and rep["glass_overlap_pct"] == 100.0
+    assert rep["notes"][0] == "square opening 1400 x 1400 mm at the centre is left open (no glass), in place of the drawn round one"
+    assert "every pane a flat trapezium" in rep["notes"][-1]
+
+
+def test_trapezium_panes_are_flat_on_the_dome(trap):
+    import numpy as np
+    model, _ = trap
+    s = model["surface"]
+    for g in model["glazing"]:
+        p = np.array([[x, y, sk.surface_z(s, x, y)] for x, y in g["outline"]])
+        n = np.cross(p[1] - p[0], p[2] - p[0])
+        assert abs(np.dot(p[3] - p[0], n / np.linalg.norm(n))) < 0.5, g["id"]
+
+
+def test_trapezium_layout_pane_size_and_no_opening(raw):
+    model, _ = sk.make_model(raw, {"oculus_radius": 0, "pane_mm": 500})
+    g = model["glazing"]
+    assert model["oculus"] is None and all(_is_trapezium(x["outline"]) for x in g)
+    assert sum(x["area_m2"] for x in g) == pytest.approx(3.97 ** 2, abs=0.01)  # a flat crown pane fills the centre
+    centre = [x for x in g if all(abs(a) < 300 for a, b in x["outline"]) and all(abs(b) < 300 for a, b in x["outline"])]
+    assert len(centre) == 1
+    s = model["surface"]
+    zs = {round(sk.surface_z(s, x, y), 3) for x, y in centre[0]["outline"]}
+    assert len(zs) == 1 and zs.pop() == pytest.approx(model["levels"]["crown"], abs=0.05)
+    assert len(g) > len(sk.make_model(raw, {"oculus_radius": 0})[0]["glazing"])
+
+
+def test_trapezium_layout_needs_a_surface_for_flatness_only(raw):
+    model, contents = sk.make_model(dict(raw, levels=[]), {})
+    assert model["surface"] is None and all(_is_trapezium(g["outline"]) for g in model["glazing"])
+
+
+def test_check_model_flags_a_pane_that_is_not_a_trapezium(trap, raw):
+    model = copy.deepcopy(trap[0])
+    model["glazing"][0]["outline"] = model["glazing"][0]["outline"][:3]
+    rep = sk.check_model(model, raw, {})
+    assert any(p.startswith(f"pane {model['glazing'][0]['id']} is not a trapezium") for p in rep["problems"])
+    drawn = sk.check_model(model, raw, {"layout": "drawing"})["problems"]
+    assert not any("trapezium" in p for p in drawn)                       # the drawing's own panes may be triangles
+
+
+def test_default_pane_size_comes_from_the_drawing(raw):
+    from shapely.geometry import Polygon
+    assert sk.drawn_pane_mm([Polygon([(0, 0), (970, 0), (970, 970), (0, 970)])] * 3
+                            + [Polygon([(0, 0), (400, 0), (400, 100), (0, 100)])]) == 970
+    assert sk.drawn_pane_mm([]) == sk.PANE_MM
+
+
+def test_render_read_square_opening(trap, tmp_path):
+    out = sk.render_read(trap[0], tmp_path / "trap.png")
+    assert out["panes"] == len(trap[0]["glazing"]) and Path(out["png"]).stat().st_size > 10000
+
+
+def test_gate_names_the_layout(trap):
+    model, _ = trap
+    part = {**model, "centre": [0.0, 0.0], "glass_m2": 1.0, "rise_mm": 1.0}
+    rows = dict(r for t in sk.gate({}, part)["tables"] for r in t["rows"] if len(r) == 2)
+    assert rows["pane layout"] == "trapezium" and rows["opening"] == "square 1400 x 1400 mm"
+
+
+def test_trapezium_layout_centres_an_off_centre_opening(raw):
+    moved = dict(raw, circles=[{**c, "c": [c["c"][0] + 50, c["c"][1]]} for c in raw["circles"]])
+    model, contents = sk.make_model(moved, {})
+    assert model["oculus"]["centre"] == [0.0, 0.0]
+    assert contents["notes"] == ["the drawn opening is 50 mm off centre: the square opening sits at the centre"]

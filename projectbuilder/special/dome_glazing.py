@@ -7,9 +7,14 @@ What the drawing gives, and where it is read from (all lengths mm):
   profile   a second cluster on the glass layers about as wide as the plan (the elevation or section): its upper
             envelope is the dome's height along the centre line
   levels    "LEVEL +17120MM" labels: the curb's base and top, and the datum that turns drawing heights into levels
-The panes sit on z(x, y) = spring + rise * p(|x| / half width) * p(|y| / half depth), p the profile scaled to 0..1
-(1 at the crown, 0 at the edge): along the centre lines that is the drawn profile; elsewhere it is the one surface
-that keeps every edge at the spring height.
+Pane layout (param layout), "trapezium" by default (Viraj's standing choice, 2026-12-10): the glass is laid out
+again in square rings from the opening to the edge, cut by the four corner-to-centre hips and by mullions square to
+the edge on a pane_mm grid through the centre line. Every pane is a trapezium (rectangles in the middle of a band,
+one 45-degree side at a hip), and the surface is a cloister vault z = spring + rise * p(max(|x| / hw, |y| / hd)) with
+p linear between ring lines, so every band is flat and every pane is flat glass. The round opening becomes a square
+of the same width. "drawing" keeps the drawn panes on z = spring + rise * p(|x| / hw) * p(|y| / hd), p the profile
+scaled to 0..1 (1 at the crown, 0 at the edge): along the centre lines that is the drawn profile; elsewhere it is the
+one surface that keeps every edge at the spring height.
 
 Claims: every outline on the glass layers when the plan view holds MIN_PANES or more panes (or when the project's
 specials param names this module). Part: glazing, surface, oculus, size, curb_width, levels, centre, and the curb
@@ -39,6 +44,9 @@ PARAMS = {
     "glass_thickness": "mm of one glass unit (default 30)",
     "curb_width": "mm of the curb and frame ring around the panes (default: what the drawing leaves)",
     "oculus_radius": "mm of the round opening at the dome's centre; 0 = none (default: the drawn circle)",
+    "layout": "'trapezium' (default: square rings of flat trapezium panes, square opening) or 'drawing' (the drawn "
+              "panes as they are, triangles included)",
+    "pane_mm": "mm pitch of the trapezium layout's mullions and rings (default: the typical drawn pane)",
 }
 MERGED = ("sky_levels",)
 SKY_LEVEL_KEYS = ("base", "curb_top")
@@ -59,6 +67,10 @@ LEVEL_TOL_MM = 60.0
 PROFILE_BUCKET_MM = 100.0
 RAW_VERSION = 2
 OCULUS_SEGMENTS = 48
+LAYOUTS = ("trapezium", "drawing")
+PANE_MM = 1500.0
+END_MIN_FRAC = 0.25        # a band's end pane keeps at least this share of pane_mm on its inner edge
+MAX_OPEN_U = 0.95
 
 
 def _strs(v) -> bool:
@@ -82,6 +94,10 @@ def check_param(key, v) -> str | None:
         return None if num(v) and 0 < v <= 1000 else "must be a number of mm between 0 and 1000"
     if key == "oculus_radius":
         return None if num(v) and 0 <= v <= 50000 else "must be a number of mm, 0 or more"
+    if key == "layout":
+        return None if v in LAYOUTS else f"must be one of {LAYOUTS}"
+    if key == "pane_mm":
+        return None if num(v) and 0 < v <= 20000 else "must be a number of mm between 0 and 20000"
     return "unknown key"
 
 
@@ -126,7 +142,7 @@ def build(raw: dict, model: dict, claim: dict, params: dict) -> dict:
     walls = [{**w, "start": _shift([w["start"]], dx, dy)[0], "end": _shift([w["end"]], dx, dy)[0]} for w in m["walls"]]
     glazing = [{**g, "outline": _shift(g["outline"], dx, dy)} for g in m["glazing"]]
     oculus = ({**m["oculus"], "centre": _shift([m["oculus"]["centre"]], dx, dy)[0]} if m["oculus"] else None)
-    return {"glazing": glazing, "surface": m["surface"], "oculus": oculus, "size": m["size"],
+    return {"glazing": glazing, "surface": m["surface"], "oculus": oculus, "size": m["size"], "layout": m["layout"],
             "curb_width": m["curb_width"], "levels": m["levels"], "centre": [dx, dy], "walls": walls,
             "origin_in_drawing": centre, "notes": c["notes"], "views": c["views"],
             "glass_m2": c["glass_m2"], "rise_mm": c["rise_mm"]}
@@ -175,10 +191,19 @@ def gate(model: dict, part: dict) -> dict:
              "rows": [["panes", len(g)], ["glass area (m2)", part["glass_m2"]],
                       ["plan size (mm)", " x ".join(str(round(x)) for x in part["size"])],
                       ["rise (mm)", part["rise_mm"]],
-                      ["round opening radius (mm)", part["oculus"]["radius"] if part.get("oculus") else None],
+                      ["pane layout", part.get("layout", "drawing")],
+                      ["opening", _opening_text(part.get("oculus"))],
                       ["glass unit thickness (mm)", g[0]["thickness"] if g else None]]}],
         "notes": list(part.get("notes", [])),
     }
+
+
+def _opening_text(ocu) -> str | None:
+    if not ocu:
+        return None
+    if ocu.get("shape") == "square":
+        return f"square {2 * ocu['half'][0]:.0f} x {2 * ocu['half'][1]:.0f} mm"
+    return f"round, radius {ocu['radius']:.0f} mm"
 
 
 def scene(model: dict, part: dict) -> list:
@@ -313,10 +338,98 @@ def interp(table: list[list[float]], u: float) -> float:
 
 
 def surface_z(surface: dict, x: float, y: float) -> float:
-    """Height (mm) of the dome surface at model (x, y): spring + rise * p(|x| / hw) * p(|y| / hd)."""
+    """Height (mm) of the dome surface at model (x, y): spring + rise * p(|x| / hw) * p(|y| / hd), or for a cloister
+    vault spring + rise * p(max(|x| / hw, |y| / hd))."""
+    if surface.get("kind") == "cloister":
+        u = max(abs(x) / surface["half_w"], abs(y) / surface["half_d"])
+        return surface["spring"] + surface["rise"] * interp(surface["profile"], u)
     px = interp(surface["profile"], abs(x) / surface["half_w"])      # interp holds the edge value past 1
     py = interp(surface["profile"], abs(y) / surface["half_d"])
     return surface["spring"] + surface["rise"] * px * py
+
+
+def ring_us(u_open: float, min_half: float, pane: float) -> list[float]:
+    """Ring lines as fractions of the half size, from the opening's edge to 1: as many even rings as pane fits."""
+    n = max(1, round((1 - u_open) * min_half / pane))
+    return [round(u_open + (1 - u_open) * i / n, 6) for i in range(n + 1)]
+
+
+def trapezium_panes(half_w: float, half_d: float, us: list[float], pane: float) -> list[list[tuple]]:
+    """Outlines (counterclockwise, mm about the centre) of the bands between ring lines us, each band cut at the
+    hips and by mullions square to the edge at multiples of pane from the centre line (none that would leave an
+    end pane narrower than END_MIN_FRAC * pane on its inner edge). Every outline is a trapezium."""
+    from shapely.geometry import Polygon
+    from shapely.geometry.polygon import orient
+    out = []
+    for u0, u1 in zip(us, us[1:]):
+        for along, ortho, sign, swap in ((half_d, half_w, 1, False), (half_d, half_w, -1, False),
+                                         (half_w, half_d, 1, True), (half_w, half_d, -1, True)):
+            a0, a1 = u0 * along, u1 * along
+            x0, x1 = sign * u0 * ortho, sign * u1 * ortho
+            j = int(a0 // pane) + 1
+            cuts = [k * pane for k in range(-j, j + 1) if abs(k * pane) < a0 - END_MIN_FRAC * pane]
+            cuts = [-a0] + cuts + [a0]
+            for i, (lo, hi) in enumerate(zip(cuts, cuts[1:])):
+                lo_out = -a1 if i == 0 else lo
+                hi_out = a1 if i == len(cuts) - 2 else hi
+                pts = [(x0, lo), (x1, lo_out), (x1, hi_out), (x0, hi)]
+                if swap:
+                    pts = [(y, x) for x, y in pts]
+                poly = orient(Polygon(pts), 1.0)
+                out.append([(round(x, 1), round(y, 1)) for x, y in list(poly.exterior.coords)[:-1]])
+    return out
+
+
+def drawn_pane_mm(panes) -> float:
+    """The typical drawn pane: the median of each pane's longer bounding-box side, PANE_MM with none."""
+    import statistics
+    sides = [max(q.bounds[2] - q.bounds[0], q.bounds[3] - q.bounds[1]) for q in panes]
+    return round(statistics.median(sides), 1) if sides else PANE_MM
+
+
+def is_trapezium(outline) -> bool:
+    """Four corners with at least one pair of opposite sides parallel."""
+    if len(outline) != 4:
+        return False
+    v = [(outline[(k + 1) % 4][0] - outline[k][0], outline[(k + 1) % 4][1] - outline[k][1]) for k in range(4)]
+    par = lambda a, b: abs(a[0] * b[1] - a[1] * b[0]) <= 1e-6 * math.hypot(*a) * math.hypot(*b)  # noqa: E731
+    return par(v[0], v[2]) or par(v[1], v[3])
+
+
+def opening_shape(ocu: dict | None):
+    """The opening as a shapely polygon (square or round), or None."""
+    from shapely.geometry import Point, box
+    if not ocu:
+        return None
+    cx, cy = ocu["centre"]
+    if ocu.get("shape") == "square":
+        hx, hy = ocu["half"]
+        return box(cx - hx, cy - hy, cx + hx, cy + hy)
+    return Point(cx, cy).buffer(ocu["radius"], OCULUS_SEGMENTS)
+
+
+def _trapezium_layout(panes, half_w, half_d, ocu, surface, params, notes):
+    """(outlines, opening, surface) of the trapezium layout: see the module docstring."""
+    pane = params.get("pane_mm") or drawn_pane_mm(panes)
+    min_half = min(half_w, half_d)
+    extra = []
+    if ocu:
+        if math.hypot(*ocu["centre"]) > 1.0:
+            notes.append(f"the drawn opening is {math.hypot(*ocu['centre']):.0f} mm off centre: the square opening "
+                         "sits at the centre")
+        u_open = min(ocu["radius"] / min_half, MAX_OPEN_U)
+        ocu = {"centre": [0.0, 0.0], "radius": ocu["radius"], "shape": "square",
+               "half": [round(u_open * half_w, 1), round(u_open * half_d, 1)]}
+    else:
+        u_open = min(pane / 2 / min_half, MAX_OPEN_U)
+        hx, hy = round(u_open * half_w, 1), round(u_open * half_d, 1)
+        extra = [[(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)]]
+    us = ring_us(u_open, min_half, pane)
+    if surface:
+        top = interp(surface["profile"], u_open) or 1.0
+        surface = {**surface, "kind": "cloister", "rise": round(surface["rise"] * top, 1),
+                   "profile": [[round(u, 4), round(interp(surface["profile"], u) / top, 4)] for u in us]}  # flat inside us[0]
+    return extra + trapezium_panes(half_w, half_d, us, pane), ocu, surface
 
 
 def make_model(raw: dict, params: dict) -> tuple[dict, dict]:
@@ -352,11 +465,18 @@ def make_model(raw: dict, params: dict) -> tuple[dict, dict]:
         margin = max(0.0, ((allb[2] - allb[0]) - (pb[2] - pb[0])) / 2)
     curb_w = params.get("curb_width") or margin or CURB_MM
     ocu = oculus_from(raw["circles"], pb, centre, params.get("oculus_radius"))
-    hole = Point(*ocu["centre"]).buffer(ocu["radius"], OCULUS_SEGMENTS) if ocu else None
+    layout = params.get("layout") or "trapezium"
+    if layout == "trapezium":
+        from shapely.geometry import Polygon
+        outlines, ocu, surface = _trapezium_layout(panes, half_w, half_d, ocu, surface, params, notes)
+        laid, shift, hole = [Polygon(o) for o in outlines], False, None
+    else:
+        laid, shift, hole = panes, True, (Point(*ocu["centre"]).buffer(ocu["radius"], OCULUS_SEGMENTS) if ocu else None)
     glazing = []
-    for i, poly in enumerate(sorted(panes, key=lambda q: (round(q.centroid.y, -2), q.centroid.x)), 1):
+    for i, poly in enumerate(sorted(laid, key=lambda q: (round(q.centroid.y, -2), q.centroid.x)), 1):
         from shapely.affinity import translate
-        poly = translate(poly, -centre[0], -centre[1])
+        if shift:
+            poly = translate(poly, -centre[0], -centre[1])
         if hole is not None:
             poly = poly.difference(hole)
         parts = [poly] if poly.geom_type == "Polygon" else [g for g in getattr(poly, "geoms", []) if g.geom_type == "Polygon"]
@@ -376,10 +496,10 @@ def make_model(raw: dict, params: dict) -> tuple[dict, dict]:
               "crown": round(spring_abs + surface["rise"], 1) if surface else None}
     walls = (_ring(half_w + curb_w / 2, half_d + curb_w / 2, curb_w, base, curb_top, "wall")
              + _ring(half_w, half_d, VERTICAL_GLASS_MM, curb_top, max(spring_abs, curb_top), "glass"))
-    model = {"type": NAME, "units": "mm", "origin_in_drawing": centre, "levels": levels, "walls": walls, "roofs": [],
+    model = {"type": NAME, "units": "mm", "layout": layout, "origin_in_drawing": centre, "levels": levels, "walls": walls, "roofs": [],
              "floors": [], "slab_labels": [], "glazing": glazing, "surface": surface, "oculus": ocu,
              "size": [round(2 * half_w, 1), round(2 * half_d, 1)], "curb_width": round(curb_w, 1)}
-    contents = {"type": NAME, "panes": len(glazing), "glass_m2": round(sum(g["area_m2"] for g in glazing), 2),
+    contents = {"type": NAME, "layout": layout, "panes": len(glazing), "glass_m2": round(sum(g["area_m2"] for g in glazing), 2),
                 "size_mm": model["size"], "levels": levels, "oculus_radius": ocu["radius"] if ocu else None,
                 "rise_mm": surface["rise"] if surface else None, "views": len(v["views"]),
                 "has": {"glazing": bool(glazing), "profile": surface is not None}, "notes": notes,
@@ -412,12 +532,14 @@ def check_model(model: dict, raw: dict, params: dict) -> dict:
     drawn = unary_union([translate(p, -ox, -oy) for p in pane_polygons(v["plan"])])
     ocu = model.get("oculus")
     if ocu:
-        from shapely.geometry import Point
-        drawn = drawn.difference(Point(*ocu["centre"]).buffer(ocu["radius"], OCULUS_SEGMENTS))
+        drawn = drawn.difference(opening_shape(ocu))
     made = unary_union([Polygon(g["outline"]) for g in model["glazing"]]) if model["glazing"] else Polygon()
     pct = round(100 * made.intersection(drawn).area / drawn.area, 1) if drawn.area else 0.0
     if pct < MIN_OVERLAP_PCT:
         problems.append(f"glass: the model covers only {pct}% of the drawn panes")
+    if (params.get("layout") or model.get("layout", "drawing")) == "trapezium":
+        problems += [f"pane {g['id']} is not a trapezium ({len(g['outline'])} corners)"
+                     for g in model["glazing"] if not is_trapezium(g["outline"])]
     fit = level_fit(raw["levels"])
     if fit and fit["spread"] > LEVEL_TOL_MM:
         notes.append(f"LEVEL labels disagree by {fit['spread']:.0f} mm about where level 0 is on the sheet")
@@ -438,7 +560,10 @@ def check_model(model: dict, raw: dict, params: dict) -> dict:
         ps = [p for _, p in s["profile"]]
         if any(b > a + 1e-9 for a, b in zip(ps, ps[1:])):
             problems.append("the dome profile rises again towards the edge")
-    if ocu:
+    if ocu and ocu.get("shape") == "square":
+        notes.append(f"square opening {2 * ocu['half'][0]:.0f} x {2 * ocu['half'][1]:.0f} mm at the centre is left "
+                     "open (no glass), in place of the drawn round one")
+    elif ocu:
         notes.append(f"round opening of radius {ocu['radius']:.0f} mm at the centre is left open (no glass)")
     notes += model_notes(model)
     return {"glass_overlap_pct": pct,
@@ -447,8 +572,12 @@ def check_model(model: dict, raw: dict, params: dict) -> dict:
 
 def model_notes(model: dict) -> list[str]:
     s = model.get("surface")
-    out = ["dome surface: the drawn profile along both centre lines, edges held at the spring height"] if s else []
-    return out
+    if not s:
+        return []
+    if s.get("kind") == "cloister":
+        return ["dome surface: flat bands between square rings (a cloister vault) on the drawn profile, edges at "
+                "the spring height: every pane a flat trapezium"]
+    return ["dome surface: the drawn profile along both centre lines, edges held at the spring height"]
 
 
 def render_read(model: dict, out_png: Path, dpi: int = 110) -> dict:
@@ -456,7 +585,7 @@ def render_read(model: dict, out_png: Path, dpi: int = 110) -> dict:
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    from matplotlib.patches import Circle, Polygon as MplPolygon
+    from matplotlib.patches import Circle, Polygon as MplPolygon, Rectangle
     out_png = Path(out_png)
     fig, (ax, ax2) = plt.subplots(1, 2, figsize=(12, 6), gridspec_kw={"width_ratios": [1.1, 1]})
     hw, hd = model["size"][0] / 2, model["size"][1] / 2
@@ -467,7 +596,12 @@ def render_read(model: dict, out_png: Path, dpi: int = 110) -> dict:
         ax.add_patch(MplPolygon(g["outline"], closed=True, fc="#93c5fd", ec="#1d4ed8", lw=0.6, alpha=0.85, zorder=2))
     if model.get("oculus"):
         o = model["oculus"]
-        ax.add_patch(Circle(o["centre"], o["radius"], fc="white", ec="#b45309", lw=1.4, zorder=3))
+        if o.get("shape") == "square":
+            hx, hy = o["half"]
+            ax.add_patch(Rectangle((o["centre"][0] - hx, o["centre"][1] - hy), 2 * hx, 2 * hy, fc="white",
+                                   ec="#b45309", lw=1.4, zorder=3))
+        else:
+            ax.add_patch(Circle(o["centre"], o["radius"], fc="white", ec="#b45309", lw=1.4, zorder=3))
         ax.text(o["centre"][0], o["centre"][1], "opening", ha="center", va="center", fontsize=9, zorder=4)
     ax.set_aspect("equal")
     ax.autoscale_view()
