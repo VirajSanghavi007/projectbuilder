@@ -156,8 +156,30 @@ def apply(raw: dict, params: dict, general_build: Callable[[set], tuple]) -> tup
         model["special"][name] = part
         contents["specials"][name] = {"claimed": len(c["ids"]), "why": c["why"], "walls": len(walls),
                                       "problems": list(s.problems(part))}
+    add_levels(model, empty and not params.get("levels"))
+    contents["levels"] = model["levels"]
     contents["notes"] = list(contents.get("notes", [])) + notes
     return model, contents
+
+
+def add_levels(model: dict, only_specials: bool) -> None:
+    """Each module's part["levels"] {key: mm} become Revit levels ("curb_top" -> "Curb top"; a name General or
+    another module already uses gets the module's name in front). When General built nothing and no levels were
+    set by hand, its default levels only mislabel the model, so just EGL (the datum everything hangs from) stays."""
+    added = {}
+    for name, part in model["special"].items():
+        for k, v in (part.get("levels") or {}).items():
+            if isinstance(v, bool) or not isinstance(v, (int, float)):
+                continue
+            label = str(k).replace("_", " ").capitalize()
+            if label in model["levels"] or label in added:
+                label = f"{name} {label}"
+            added[label] = float(v)
+    if not added:
+        return
+    if only_specials:
+        model["levels"] = {"EGL": float(model["levels"].get("EGL", 0.0))}
+    model["levels"].update(added)
 
 
 def used_by(projects_root: Path) -> dict[str, list[str]]:

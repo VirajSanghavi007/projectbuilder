@@ -241,3 +241,9 @@ def test_yugee_through_steps_1_and_2(tmp_path, accoreconsole_available):
     assert g["metrics"]["dome_glazing.panes"] == 162 and 650 < g["metrics"]["dome_glazing.glass_m2"] < 780
     files = _tools(ctx, "model")["export_3d"].fn({})["files"]
     assert Path(files["glb"]).stat().st_size > 20000 and mo.check(ctx) == []
+
+
+def test_check_levels_without_a_slab_level():
+    import verify_maitri as vm
+    labels = {"toc": {150: 3}, "bottom_of_slab": [], "roof_angle": []}
+    assert vm.check_levels(labels, {"levels": {"EGL": 0.0, "Base": 17120.0}, "roofs": []}) == ([], [])

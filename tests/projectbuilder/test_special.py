@@ -120,6 +120,47 @@ def test_promote_candidates(tmp_path):
     assert "dome_glazing" in got and "2 projects" in got
 
 
+def _levelled(levels):
+    return special.Special(name="dome", title="Dome", claims=lambda r, m, p: {"ids": ["O1"], "why": ""},
+                           build=lambda r, m, c, p: {"levels": dict(levels)})
+
+
+def test_special_levels_replace_unused_defaults_when_general_built_nothing(house_raw, monkeypatch):
+    # Yugee: General made nothing, so Maitri's Slab top / Lintel / Roof eave only mislabel Revit
+    _fake(monkeypatch, dome=_levelled({"base": 17120.0, "curb_top": 17898.0, "crown": 24921.4}))
+    empty = {**house_raw, "outlines": []}
+    model, contents = special.apply(empty, {}, _general(empty, {}))
+    assert model["levels"] == {"EGL": 0.0, "Base": 17120.0, "Curb top": 17898.0, "Crown": 24921.4}
+    assert contents["levels"] == model["levels"]
+
+
+def test_special_levels_join_general_levels(house_raw, monkeypatch):
+    _fake(monkeypatch, dome=_levelled({"crown": 9000.0, "lintel": 2900.0, "bad": "x"}))
+    params = {"layer_roles": {"SLAB": "solid"}}
+    model, _ = special.apply(house_raw, params, _general(house_raw, params))
+    assert model["solids"]
+    lv = model["levels"]
+    assert {"EGL", "Slab top", "Lintel", "Roof eave"} <= set(lv) and lv["Crown"] == 9000.0
+    assert lv["dome Lintel"] == 2900.0 and lv["Lintel"] != 2900.0  # a clash is named after its module
+    assert "Bad" not in lv and "dome Bad" not in lv                # only numbers become levels
+
+
+def test_levels_set_by_hand_are_kept(house_raw, monkeypatch):
+    _fake(monkeypatch, dome=_levelled({"base": 17120.0}))
+    empty = {**house_raw, "outlines": []}
+    params = {"levels": {"EGL": 0.0, "Slab top": 300.0}}
+    model, _ = special.apply(empty, params, _general(empty, params))
+    assert model["levels"]["Slab top"] == 300.0 and model["levels"]["Base"] == 17120.0
+
+
+def test_a_special_without_levels_leaves_the_levels_alone(house_raw, monkeypatch):
+    _fake(monkeypatch, dome=_levelled({}))
+    empty = {**house_raw, "outlines": []}
+    before = el.build(empty, {}, {"roofs": []}, [], set())[0]["levels"]
+    model, _ = special.apply(empty, {}, _general(empty, {}))
+    assert model["levels"] == before and "Roof eave" in before
+
+
 # ---------- dome_glazing ----------
 
 def test_dome_claims_the_glass_and_general_keeps_the_rest(dome_raw):

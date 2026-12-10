@@ -88,8 +88,8 @@ def check_levels(labels: dict, model: dict) -> tuple[list[str], list[str]]:
     """(problems, notes): the model's slab, roof base and pitch against the drawing's labels."""
     problems, notes = [], []
     toc = labels["toc"]
-    slab = model["levels"]["Slab top"]
-    if toc:
+    slab = model["levels"].get("Slab top")
+    if toc and slab is not None:
         main = max(toc, key=toc.get)
         if main != slab:
             problems.append(f"slab top {slab} but most rooms say TOC {main:+d}")
