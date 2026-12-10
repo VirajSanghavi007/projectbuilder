@@ -206,3 +206,10 @@ def test_yugee_parity(yugee_dxf_available):
     for k, v in want["levels"].items():
         assert part["levels"][k] == pytest.approx(v, abs=10)
     assert dg.verify(raw, model, part, {})["problems"] == []
+
+
+def test_a_claim_with_no_ids_claims_nothing(house_raw, monkeypatch):
+    _fake(monkeypatch, empty=special.Special(name="empty", title="E", claims=lambda *_: {"ids": [], "why": "x"},
+                                             build=lambda *_: {"built": True}))
+    model, contents = special.apply(house_raw, {}, _general(house_raw, {}))
+    assert "empty" not in model["special"] and contents["specials"] == {}

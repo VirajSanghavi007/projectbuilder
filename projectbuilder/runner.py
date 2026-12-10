@@ -48,13 +48,18 @@ def changed_files(diff: str) -> list[str]:
 def reload_changed(files: list[str], root: Path) -> dict:
     """Load a kept script edit into this process. tools/*.py modules already imported are reloaded (the steps
     import them inside their functions, so the next call uses the new code). dynamo/ scripts run in Revit's own
-    process and need nothing. projectbuilder/ code cannot be swapped safely while the app runs: it is listed
-    under "restart"."""
+    process and need nothing. Specialised modules (projectbuilder/special/<name>.py) are loaded again. Other
+    projectbuilder/ code cannot be swapped safely while the app runs: it is listed under "restart"."""
     out = {"reloaded": [], "restart": []}
     tools_dir = (Path(root) / "tools").resolve()
     for f in files:
         parts = Path(f).parts
-        if parts and parts[0] == "projectbuilder" and f.endswith(".py"):
+        if (len(parts) == 3 and parts[:2] == ("projectbuilder", "special") and f.endswith(".py")
+                and parts[2] != "__init__.py"):
+            from projectbuilder import special
+            special.reload()
+            out["reloaded"].append(f"special.{Path(f).stem}")
+        elif parts and parts[0] == "projectbuilder" and f.endswith(".py"):
             out["restart"].append(f)
         elif len(parts) == 2 and parts[0] == "tools" and f.endswith(".py"):
             name = Path(f).stem

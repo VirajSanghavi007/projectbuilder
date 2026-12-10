@@ -47,6 +47,7 @@ def _step1(ctx, params=None):
     ({"layer_roles": {"X": "roof", "Y": "solid"}, "roof_layers": ["R"]},
      {"layer_roles": {"Y": "solid", "R": "roof"}}),
     ({"north_deg": 1}, {"north_deg": 1}),
+    ({"roof_layers": [], "layer_roles": {"X": "roof", "Y": "solid"}}, {"layer_roles": {"Y": "solid"}}),
 ])
 def test_translate_params(old, new):
     assert engine.translate_params(old) == new

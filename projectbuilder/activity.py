@@ -16,7 +16,7 @@ TOOL_LABELS = {
     "dwg_to_dxf": "converting the DWG to DXF",
     "list_layers": "listing the drawing's layers",
     "read_labels": "reading the levels and labels",
-    "clean_roofs": "finding and numbering the roofs",
+    "clean_roofs": "cleaning the roof outlines",
     "set_params": "saving the settings it chose",
     "render_plan": "drawing the plan picture",
     "verify_drawing": "checking the cleaned drawing",

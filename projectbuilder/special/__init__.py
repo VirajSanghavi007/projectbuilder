@@ -73,23 +73,34 @@ def load_specials(folder: Path | None = None, package: str = __name__) -> dict[s
     return out
 
 
+FOLDER = Path(__file__).resolve().parent
+PACKAGE = __name__
 _SPECIALS: dict[str, Special] = {}
+_STAMP: list = []           # the folder's (file, mtime, size) when _SPECIALS was loaded
+
+
+def _stamp() -> tuple:
+    return tuple(sorted((f.name, f.stat().st_mtime_ns, f.stat().st_size) for f in Path(FOLDER).glob("*.py")))
 
 
 def specials() -> dict[str, Special]:
-    if not _SPECIALS:
-        _SPECIALS.update(load_specials())
+    """The loaded modules. A module added, edited or removed in the folder (a fix agent's new module, or its revert)
+    is seen on the next call: no registration and no restart."""
+    if not _SPECIALS or (_STAMP and _STAMP != [_stamp()]):
+        return reload()
     return _SPECIALS
 
 
 def reload() -> dict[str, Special]:
-    """Forget the loaded modules (after the fix agent wrote a new one)."""
+    """Forget the loaded modules and load the folder again."""
     import sys
-    for k in [k for k in sys.modules if k.startswith(__name__ + ".")]:
+    for k in [k for k in sys.modules if k.startswith(PACKAGE + ".")]:
         del sys.modules[k]
     _SPECIALS.clear()
     importlib.invalidate_caches()
-    return specials()
+    _STAMP[:] = [_stamp()]
+    _SPECIALS.update(load_specials(FOLDER, PACKAGE))
+    return _SPECIALS
 
 
 def get(name: str) -> Special:

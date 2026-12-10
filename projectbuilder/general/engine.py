@@ -397,6 +397,22 @@ def contents_problems(contents: dict) -> list[str]:
     return out
 
 
+def special_fix(unassigned: list) -> dict | None:
+    """The leftovers table's "Write a special module" fix request: each leftover layer with its outline ids."""
+    if not unassigned:
+        return None
+    lines = []
+    for r in unassigned[:MAX_LIST]:
+        ids = r.get("ids", [])
+        more = f" and {len(ids) - MAX_LIST} more" if len(ids) > MAX_LIST else ""
+        lines.append(f"- layer {r['layer']}: {r['outlines']} outlines, {r['area_m2']} m2 "
+                     f"(ids {', '.join(ids[:MAX_LIST])}{more})")
+    return {"label": "Write a special module",
+            "text": ("Model these leftovers (layers no role names, not modelled now). If one is a wall, glass, stone, "
+                     "roof or solid, set layer_roles instead. Otherwise write a new special module for it, as "
+                     "'New special module' in your instructions says:\n" + "\n".join(lines))}
+
+
 def gate_view(ctx, model: dict, contents: dict) -> dict:
     from projectbuilder import special
     tables = [{"title": "Levels (mm)", "columns": ["Level", "mm"], "rows": [[k, v] for k, v in model["levels"].items()]}]
@@ -411,7 +427,8 @@ def gate_view(ctx, model: dict, contents: dict) -> dict:
         tables.append({"title": "Leftovers: layers no role names (not modelled)",
                        "columns": ["Layer", "Outlines", "Area (m2)", "Looks like"],
                        "rows": [[r["layer"], r["outlines"], r["area_m2"], r["suggest"] or ""]
-                                for r in contents["unassigned"][:MAX_LIST]]})
+                                for r in contents["unassigned"][:MAX_LIST]],
+                       "fix": special_fix(contents["unassigned"])})
     notes = ([f"roof {r} has no drain direction, not modelled" for r in contents.get("roofs_without_drain", [])]
              + [f"roof {r} has no pitch, not modelled" for r in contents.get("roofs_without_pitch", [])]
              + [f"layer {k}: heights guessed (0 to {heights.DEFAULT_HEIGHT_MM:.0f}), no section or LEVEL labels"

@@ -126,3 +126,11 @@ def test_maitri_parity(maitri_dxf_available):
     assert [(f["id"], f["top"]) for f in got["floors"]] == [(f["id"], f["top"]) for f in want["floors"]]
     assert got["origin_in_drawing"] == want["origin_in_drawing"] and got["solids"] == []
     assert contents["unassigned"]                         # Maitri has plenty of layers no role names
+
+
+def test_an_open_polyline_on_a_wall_layer_is_not_a_wall():
+    o = {"id": "O1", "layer": "W", "kind": "lwpolyline", "closed": False, "entity": "O1",
+         "pts": gh.rect(0, 0, 1000, 200)}
+    layers, used = el.arch_layers({"outlines": [o]}, {"W": "wall"}, {"layer_roles": {"W": "wall"},
+                                                                     "wall_from": "polyline"}, set())
+    assert used == [] and not any(layers.values())

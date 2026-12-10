@@ -117,8 +117,9 @@ def build(raw: dict, params: dict, roofs_json: dict, slab_labels, claimed=frozen
             continue
         p = read.polygon(o)
         r = unassigned.setdefault(o["layer"], {"layer": o["layer"], "outlines": 0, "area_m2": 0.0,
-                                               "suggest": roles.suggest(o["layer"])})
+                                               "suggest": roles.suggest(o["layer"]), "ids": []})
         r["outlines"] += 1
+        r["ids"].append(o["id"])
         r["area_m2"] += p.area / 1e6 if p is not None else 0.0
     left = sorted(({**r, "area_m2": round(r["area_m2"], 2)} for r in unassigned.values()),
                   key=lambda r: (-r["outlines"], r["layer"]))

@@ -246,10 +246,14 @@ function renderGate() {
   $("gate-problems").innerHTML = (s.problems || []).map((p) => `<li>${esc(p)}</li>`).join("");
   $("gate-charts").innerHTML = "";
   for (const ch of g.charts || []) $("gate-charts").appendChild(barChart(ch));
-  $("gate-tables").innerHTML = (g.tables || []).map((t) => `<h4>${esc(t.title)}</h4><table><thead><tr>` +
+  $("gate-tables").innerHTML = (g.tables || []).map((t, i) => `<h4>${esc(t.title)}</h4><table><thead><tr>` +
     t.columns.map((c) => `<th>${esc(c)}</th>`).join("") + "</tr></thead><tbody>" +
     t.rows.map((r) => "<tr>" + r.map((c) => `<td>${esc(c)}</td>`).join("") + "</tr>").join("") +
-    "</tbody></table>").join("");
+    "</tbody></table>" + (t.fix ? `<button type="button" class="table-fix" data-i="${i}">${esc(t.fix.label)}</button>` : ""))
+    .join("");
+  $("gate-tables").querySelectorAll(".table-fix").forEach((b) => {
+    b.onclick = () => { $("fix-text").value = g.tables[b.dataset.i].fix.text; $("fix-text").focus(); };
+  });
   $("gate-notes").innerHTML = (g.notes || []).map((n) => `<li>${esc(n)}</li>`).join("");
   const files = [...(g.files || []), ...(g.images || []).slice(shownStep === "drawing" ? 1 : 0)];
   $("gate-files").innerHTML = files.map((f) => /\.png$/i.test(f) ? `<img src="${fileUrl(f)}" alt="${esc(f)}">`

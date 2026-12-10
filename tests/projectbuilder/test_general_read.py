@@ -147,3 +147,48 @@ def test_roles_on_maitri_layers(maitri_dxf_available):
     assert roles.layers_with(got, "roof") == ["A Elevation 03", "A Roof"] or \
         roles.layers_with(got, "roof") == ["A Elevation 03"]
     assert got["Wall - Interior_Brick.Brick only_Pen_No__2"] == "unassigned"
+
+
+# ---------- pinned by the mutation check ----------
+
+def _o(oid, pts, layer="L", closed=True):
+    return {"id": oid, "layer": layer, "kind": "lwpolyline", "closed": closed, "entity": oid, "pts": pts}
+
+
+def test_within_checks_the_top_edge_too():
+    assert read.within((0, 0, 1, 1), (0, 0, 2, 2))
+    assert not read.within((0, 0, 1, 5), (0, 0, 2, 2))
+
+
+def test_a_slightly_smaller_outline_inside_becomes_a_hole():
+    [s] = read.solids([_o("A", gh.rect(0, 0, 1000, 1000)), _o("B", gh.rect(50, 50, 900, 900))])
+    assert s["ids"] == ["A", "B"] and s["poly"].area == pytest.approx(1000 ** 2 - 900 ** 2)
+
+
+def test_an_island_inside_a_hole_is_dropped_not_a_second_hole():
+    [s] = read.solids([_o("A", gh.rect(0, 0, 1000, 1000)), _o("B", gh.rect(100, 100, 800, 800)),
+                       _o("C", gh.rect(400, 400, 100, 100))])
+    assert s["ids"] == ["A", "B"] and len(s["poly"].interiors) == 1
+
+
+def test_plan_is_the_group_with_most_outlines_not_the_first():
+    lone = _o("L1", gh.rect(0, 0, 100, 100))
+    group = [_o(f"G{i}", gh.rect(50000 + i * 200, 0, 100, 100)) for i in range(3)]
+    v = read.views([lone] + group)
+    assert sorted(v["plan"]) == ["G0", "G1", "G2"] and v["others"] == [["L1"]]
+
+
+def test_views_with_plan_box_drop_empty_groups():
+    a = _o("A", gh.rect(0, 0, 100, 100))
+    b = _o("B", gh.rect(50000, 0, 100, 100))
+    v = read.views([a, b], plan_box=[-10, -10, 200, 200])
+    assert v["plan"] == ["A"] and v["others"] == [["B"]]
+
+
+def test_a_project_role_beats_a_known_layer_name():
+    assert roles.layer_roles(["A Roof"], {"layer_roles": {"A Roof": "solid"}}) == {"A Roof": "solid"}
+
+
+def test_a_repeated_outline_is_dropped_not_a_hole():
+    [s] = read.solids([_o("A", gh.rect(0, 0, 1000, 1000)), _o("B", gh.rect(0, 0, 1000, 1000))])
+    assert s["ids"] == ["A"] and len(s["poly"].interiors) == 0
