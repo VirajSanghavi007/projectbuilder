@@ -292,3 +292,17 @@ def test_revit_script_makes_shapes_from_meshes_json():
     assert 'MESHES = g.get("MESHES")' in src and 'step("shapes"' in src and "DirectShape.CreateElement" in src
     rb = (ROOT / "dynamo" / "maitri_readback.py").read_text(encoding="utf-8")
     assert 'res["shapes"].append' in rb
+
+
+def test_revit_scripts_never_build_a_net_list_from_a_python_list():
+    # Revit's CPython 3 engine has no List[T](python_list) overload: every Yugee pane failed with
+    # "No method matches given arguments for List`1..ctor". Make the list empty and Add each item.
+    import re
+    for name in ("maitri_revit.py", "maitri_readback.py"):
+        src = (ROOT / "dynamo" / name).read_text(encoding="utf-8")
+        assert not re.search(r"List\[[^\]]+\]\(\s*[^)\s]", src), name
+
+
+def test_revit_script_names_shapes_with_set_name():
+    src = (ROOT / "dynamo" / "maitri_revit.py").read_text(encoding="utf-8")
+    assert "ds.SetName(" in src

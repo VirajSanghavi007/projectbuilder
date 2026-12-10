@@ -332,7 +332,9 @@ def shapes():
             b = DB.TessellatedShapeBuilder()
             b.OpenConnectedFaceSet(False)
             for f in m["faces"]:
-                pts = List[DB.XYZ]([DB.XYZ(V[i][0] / FT, V[i][1] / FT, V[i][2] / FT) for i in f])
+                pts = List[DB.XYZ]()  # CPython 3 Revit cannot build a .NET List from a Python list: Add each point
+                for i in f:
+                    pts.Add(DB.XYZ(V[i][0] / FT, V[i][1] / FT, V[i][2] / FT))
                 b.AddFace(DB.TessellatedFace(pts, DB.ElementId.InvalidElementId))
             b.CloseConnectedFaceSet()
             b.Target = DB.TessellatedShapeBuilderTarget.AnyGeometry
@@ -340,7 +342,7 @@ def shapes():
             b.Build()
             ds = DB.DirectShape.CreateElement(doc, cat)
             ds.SetShape(b.GetBuildResult().GetGeometricalObjects())
-            ds.Name = m["name"]
+            ds.SetName(m["name"])
             made += 1
         except Exception as e:
             fails.append("%s: %s" % (m.get("name"), str(e).splitlines()[0] if str(e) else type(e).__name__))
