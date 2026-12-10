@@ -2,7 +2,7 @@
 
 A small local program: give it **one drawing (DWG or DXF) and one prompt**, and it runs the drawing to BIPV chain
 on its own, stopping after every step so you can check the result. Everything runs on this laptop; the only
-outside calls are the language model API and PVGIS (sun data).
+outside calls are the language model API and PVGIS (sun data and the site's typical-year weather).
 
 ## Start
 
@@ -27,10 +27,13 @@ resumes at the step it was on (a step that was running is shown as failed with "
 | 1. Read + clean drawing | DWG to DXF (AutoCAD), layers and labels, roofs cleaned, walls, slabs, levels, measurement check | **What was read** (roofs with id, pitch and drain arrow, walls, glass, floors), the drawing itself, levels and roofs tables, problems |
 | 2. 3D model | Builds the model for the drawing's type (see below): Revit `.rvt` when Revit is installed, always `.glb` (viewer, Blender), `.obj` and `.dae` (SketchUp) | 3D view, Revit readback counts and PNGs |
 | 3. BIPV components | **Imports** the partner's placed components from `input/*.json` onto the model; never lays out panels itself | Panels and kWp per surface and kind, every rejected component with its reason |
-| 4. Sun path + generation | Sun path from the site (pvlib), yearly kWh per surface from PVGIS (clear-sky estimate when offline) | Sun dome over the model with N/E/S/W, a day and time slider that moves the sun and the shadows, colour by kWh per kWp, monthly kWh chart and table |
+| 4. Sun path + generation | Sun path from the site (pvlib); shaded yearly kWh per panel from the Honeybee-Radiance annual-irradiance recipe on the whole model, then pvlib (unshaded PVGIS when Radiance is missing, clear-sky estimate when offline) | Sun dome over the model with N/E/S/W, a day and time slider that moves the sun and the shadows, colour by kWh per kWp, monthly kWh chart and table |
 | 5. Costing | `costing.xlsx`: count, area, kWp and kWh per kind and surface; rate and amount columns | Quantities table, link to the sheet |
 
-Generation is unshaded in this version; the gate says so.
+Generation is shaded when Ladybug Tools + Radiance are installed (`workflow\.venv-lbt` and
+`~\ladybug_toolsadiance`, see the workflow CLAUDE.md; check with `python -m projectbuilder.radiance`):
+neighbouring blocks, fins, overhangs and the panels themselves cast shade. Otherwise it is unshaded PVGIS and
+the gate says so.
 
 ## Drawing types: General, then Specialised
 
