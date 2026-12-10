@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import trimesh
 
 from projectbuilder import export3d
 
@@ -156,3 +157,72 @@ def test_meshes_json_matches_the_scene_in_mm_z_up(tmp_path, monkeypatch):
     assert min(zs) == pytest.approx(0) and max(zs) == pytest.approx(1000)
     assert max(v[0] for v in m["vertices"]) == pytest.approx(10000)
     assert len(m["faces"]) == len(export3d.solid_mesh(RING).faces)
+
+
+# ---------- flat faces as polygons (Revit shows a pane as one trapezium, not two triangles) ----------
+
+def _box(lo, hi):
+    m = trimesh.creation.box(bounds=[lo, hi])
+    return m.vertices.tolist(), m.faces.tolist()
+
+
+def test_coplanar_polys_turn_a_box_into_six_quads():
+    v, f = _box([0, 0, 0], [2, 3, 4])
+    polys = export3d.coplanar_polys(v, f)
+    assert len(polys) == 6 and all(len(p) == 4 for p in polys)
+    assert sorted(i for p in polys for i in p) == sorted([i for i in range(8)] * 3)
+
+
+def test_coplanar_polys_keep_the_winding_of_the_triangles():
+    v, f = _box([0, 0, 0], [1, 1, 1])
+    V = np.array(v, dtype=float)
+    tri_n = {tuple(np.round(trimesh.triangles.normals(V[np.array(f)])[0][i], 6)) for i in range(len(f))}
+    for p in export3d.coplanar_polys(v, f):
+        n = np.cross(V[p[1]] - V[p[0]], V[p[2]] - V[p[1]])
+        assert tuple(np.round(n / np.linalg.norm(n), 6)) in tri_n
+
+
+def test_coplanar_polys_trapezium_pane():
+    # one flat trapezium slab, as the dome writes a pane: top and bottom are one polygon each
+    top = [[0, 0, 10], [4, 0, 10], [3, 1, 10], [1, 1, 10]]
+    v = top + [[x, y, 0] for x, y, _ in top]
+    f = [[0, 1, 2], [0, 2, 3], [4, 6, 5], [4, 7, 6],
+         [0, 4, 5], [0, 5, 1], [1, 5, 6], [1, 6, 2], [2, 6, 7], [2, 7, 3], [3, 7, 4], [3, 4, 0]]
+    polys = export3d.coplanar_polys(v, f)
+    assert sorted(len(p) for p in polys) == [4] * 6
+    assert sorted(sorted(p) for p in polys)[0] == [0, 1, 2, 3]
+
+
+def test_coplanar_polys_leave_a_bent_pair_as_triangles():
+    v = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 1]]
+    f = [[0, 1, 2], [0, 2, 3]]
+    assert sorted(map(sorted, export3d.coplanar_polys(v, f))) == [[0, 1, 2], [0, 2, 3]]
+
+
+def test_coplanar_polys_drop_points_on_a_straight_edge():
+    v = [[0, 0, 0], [1, 0, 0], [2, 0, 0], [2, 1, 0], [0, 1, 0]]
+    f = [[0, 1, 4], [1, 3, 4], [1, 2, 3]]
+    (p,) = export3d.coplanar_polys(v, f)
+    assert sorted(p) == [0, 2, 3, 4]
+
+
+def test_coplanar_polys_ring_face_stays_triangles():
+    # a face with a hole has two boundary loops: it cannot be one polygon, so its triangles stay
+    polys = export3d.coplanar_polys(export3d.solid_mesh(RING).vertices.tolist(),
+                                    export3d.solid_mesh(RING).faces.tolist())
+    assert all(len(p) >= 3 for p in polys) and any(len(p) == 3 for p in polys)
+
+
+def test_meshes_json_has_polys(tmp_path):
+    model = {"walls": [], "roofs": [], "floors": [], "solids": [RING], "special": {}}
+    (m,) = json.loads(export3d.write_meshes(model, tmp_path / "meshes.json").read_text())["meshes"]
+    assert m["polys"] == export3d.coplanar_polys(m["vertices"], m["faces"])
+
+
+def test_coplanar_polys_keep_a_nearly_flat_pair_that_is_bent_beyond_tolerance():
+    # 10 m square, one corner 5 mm up: the normals differ by under 0.1 degree, but the corner sits 2.5 mm off
+    # the plane of the other triangle, more than flat=0.5: a polygon there would not be flat in Revit
+    v = [[0, 0, 0], [10000, 0, 0], [10000, 10000, 5], [0, 10000, 0]]
+    f = [[0, 1, 2], [0, 2, 3]]
+    assert sorted(map(sorted, export3d.coplanar_polys(v, f))) == [[0, 1, 2], [0, 2, 3]]
+    assert len(export3d.coplanar_polys(v, f, flat=10)) == 1

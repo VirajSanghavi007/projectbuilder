@@ -4,7 +4,9 @@
     result = runner.run(ROOT / "dynamo" / "maitri_revit.py", {"MODEL": ..., "RVT": ...}, step_dir / "build.json")
 
 `pyrevit run` needs a model argument to start Revit; it gets a temp copy of `revit/BIPV sample.rvt` (never the
-project's own .rvt). The entry script sets the globals and execs the absolute script path (a relative one makes
+project's own .rvt). The Revit version is env `PB_REVIT` (default 2027); Revit never saves down, so files for an older
+Revit (an employer on 2025) are built in that version. Other versions start from their own DefaultMetric.rte, since
+the sample seed is in 2027 format. The entry script sets the globals and execs the absolute script path (a relative one makes
 pyRevit do nothing for 70 s). A run counts only when the script wrote result_json after the start with
 "done": true; otherwise RevitRunError names the newest PyRevitRunner log. One Revit job at a time.
 """
@@ -23,6 +25,8 @@ from pathlib import Path
 
 PYREVIT = Path(r"C:\Program Files\pyRevit-Master\bin\pyrevit.exe")
 SEED_REL = Path("revit") / "BIPV sample.rvt"
+DEFAULT_REVIT = "2027"           # the version SEED_REL is saved in
+TEMPLATE = r"C:\ProgramData\Autodesk\RVT {v}\Templates\English\DefaultMetric.rte"
 _LOCK = threading.Lock()          # one Revit at a time, across every project
 
 
@@ -68,14 +72,22 @@ def entry_text(script: Path, globals_: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def template_path(version: str) -> Path:
+    """The metric project template Revit <version> installs."""
+    return Path(TEMPLATE.format(v=version))
+
+
 class RevitRunner:
-    def __init__(self, root: Path, pyrevit: Path = PYREVIT, revit: str = "2027", runner=subprocess.run,
+    def __init__(self, root: Path, pyrevit: Path = PYREVIT, revit: str | None = None, runner=subprocess.run,
                  seed: Path | None = None, log_root: Path | None = None):
         self.root = Path(root)
         self.pyrevit = Path(pyrevit)
-        self.revit = revit
+        self.revit = str(revit or os.environ.get("PB_REVIT") or DEFAULT_REVIT)
         self.runner = runner
-        self.seed = Path(seed) if seed else self.root / SEED_REL
+        if seed:
+            self.seed = Path(seed)
+        else:
+            self.seed = self.root / SEED_REL if self.revit == DEFAULT_REVIT else template_path(self.revit)
         self.log_root = Path(log_root) if log_root else Path(tempfile.gettempdir())
 
     def newest_log(self) -> Path | None:
@@ -93,7 +105,7 @@ class RevitRunner:
         tag = uuid.uuid4().hex[:12]
         entry = work / f"entry_{tag}.py"
         entry.write_text(entry_text(script, globals_), encoding="utf-8")
-        seed = Path(tempfile.gettempdir()) / f"pb_seed_{tag}.rvt"
+        seed = Path(tempfile.gettempdir()) / f"pb_seed_{tag}{seed_src.suffix or '.rvt'}"
         with _LOCK:
             shutil.copyfile(seed_src, seed)
             start = time.time()

@@ -128,15 +128,90 @@ def _mm_z_up(mesh: trimesh.Trimesh) -> list:
     return np.column_stack([v[:, 0], -v[:, 2], v[:, 1]]).round(2).tolist()
 
 
+def coplanar_polys(vertices, faces, flat: float = 0.5) -> list[list[int]]:
+    """The mesh's faces as polygons: triangles that share an edge and lie in one plane (within `flat`, in the
+    vertices' units) merge into one polygon along their joint outline, keeping the triangles' winding, with points
+    on a straight edge dropped. Revit then shows a flat dome pane as one trapezium, not two triangles. A group whose
+    outline is not one loop (a face with a hole) stays triangles."""
+    V = np.asarray(vertices, dtype=float)
+    F = [list(map(int, f)) for f in faces]
+    if not F:
+        return []
+    T = V[np.array(F)]
+    n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+    ln = np.linalg.norm(n, axis=1)
+    unit = np.divide(n, ln[:, None], out=np.zeros_like(n), where=ln[:, None] > 0)
+    parent = list(range(len(F)))
+
+    def root(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    by_edge = {}
+    for i, f in enumerate(F):
+        for a, b in ((f[0], f[1]), (f[1], f[2]), (f[2], f[0])):
+            by_edge.setdefault((min(a, b), max(a, b)), []).append(i)
+    for fs in by_edge.values():
+        for i in fs[1:]:
+            j = fs[0]
+            if ln[i] > 0 and ln[j] > 0 and float(unit[i] @ unit[j]) > 1 - 1e-6:
+                parent[root(i)] = root(j)
+    groups = {}
+    for i in range(len(F)):
+        groups.setdefault(root(i), []).append(i)
+    out = []
+    for g in groups.values():   # in order of their first face
+        loop = _outline(F, g)
+        if loop is not None:
+            P = V[loop]
+            if np.abs((P - P[0]) @ unit[g[0]]).max() > flat:
+                loop = None
+        if loop is None:
+            out += [F[i] for i in g]
+            continue
+        keep = []
+        for k, j in enumerate(loop):
+            a, b = V[loop[k - 1]] - V[j], V[loop[(k + 1) % len(loop)]] - V[j]
+            if np.linalg.norm(np.cross(a, b)) > 1e-9 * np.linalg.norm(a) * np.linalg.norm(b):
+                keep.append(j)
+        out.append(keep if len(keep) >= 3 else loop)
+    return out
+
+
+def _outline(F, group) -> list[int] | None:
+    """The one boundary loop of a group of triangles (directed like the triangles), or None if it is not one."""
+    edges = {(f[a], f[(a + 1) % 3]) for f in (F[i] for i in group) for a in range(3)}
+    nxt = {}
+    for a, b in edges:
+        if (b, a) not in edges:
+            nxt[a] = b
+    if not nxt:
+        return None
+    start = next(iter(nxt))
+    loop, cur = [start], nxt[start]
+    while cur != start:
+        if cur not in nxt or len(loop) > len(nxt):
+            return None
+        loop.append(cur)
+        cur = nxt[cur]
+    return loop if len(loop) == len(nxt) else None
+
+
 def write_meshes(model: dict, path: Path) -> Path:
-    """meshes.json: {"meshes": [{"name", "category": solid | <special module>, "vertices", "faces"}]} for the
-    shapes Revit has no native element for."""
+    """meshes.json: {"meshes": [{"name", "category": solid | <special module>, "vertices", "faces", "polys"}]} for
+    the shapes Revit has no native element for. "polys" are the flat faces as polygons (coplanar_polys), which the
+    Revit build uses, so a pane is one trapezium there."""
     import json
     meshes = [{"name": f"solid_{so['id']}", "category": "solid", "mesh": solid_mesh(so)}
               for so in model.get("solids", [])]
     meshes += [{"name": n, "category": mod, "mesh": m} for n, m, _, mod in special_meshes(model)]
-    out = {"meshes": [{"name": d["name"], "category": d["category"], "vertices": _mm_z_up(d["mesh"]),
-                       "faces": np.asarray(d["mesh"].faces).tolist()} for d in meshes]}
+    out = {"meshes": []}
+    for d in meshes:
+        v, f = _mm_z_up(d["mesh"]), np.asarray(d["mesh"].faces).tolist()
+        out["meshes"].append({"name": d["name"], "category": d["category"], "vertices": v, "faces": f,
+                              "polys": coplanar_polys(v, f)})
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(out), encoding="utf-8")

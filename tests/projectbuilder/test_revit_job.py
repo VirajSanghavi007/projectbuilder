@@ -191,3 +191,44 @@ def test_seed_equal_to_a_project_rvt_elsewhere_is_refused(repo, tmp_path):
     r = RevitRunner(repo, runner=fake_runner(), log_root=tmp_path / "logs", seed=other)
     with pytest.raises(RevitRunError, match="seed"):
         r.run(repo / "s.py", {"RVT_IN": str(other)}, out / "b.json")
+
+
+def test_revit_version_defaults_to_2027(repo, tmp_path, monkeypatch):
+    monkeypatch.delenv("PB_REVIT", raising=False)
+    (tmp_path / "step").mkdir()
+    res = tmp_path / "step" / "build.json"
+    calls = []
+    r = RevitRunner(repo, runner=fake_runner(lambda: res.write_text('{"done": true}'), calls),
+                    log_root=tmp_path / "logs")
+    r.run(repo / "s.py", {}, res)
+    assert calls[0][0][4] == "--revit=2027"
+    assert Path(calls[0][0][3]).suffix == ".rvt"     # 2027 starts from the BIPV sample seed
+
+
+def test_pb_revit_picks_the_version_and_its_template_as_seed(repo, tmp_path, monkeypatch):
+    rte = tmp_path / "RVT 2025" / "DefaultMetric.rte"
+    rte.parent.mkdir()
+    rte.write_bytes(b"template")
+    monkeypatch.setenv("PB_REVIT", "2025")
+    monkeypatch.setattr("projectbuilder.revit_job.TEMPLATE", str(tmp_path / "RVT {v}" / "DefaultMetric.rte"))
+    (tmp_path / "step").mkdir()
+    res = tmp_path / "step" / "build.json"
+    seen = []
+    r = RevitRunner(repo, runner=fake_runner(lambda: (seen.append(Path(calls[0][0][3]).read_bytes()),
+                                                      res.write_text('{"done": true}')), calls := []),
+                    log_root=tmp_path / "logs")
+    r.run(repo / "s.py", {}, res)
+    assert r.revit == "2025"
+    assert calls[0][0][4] == "--revit=2025"
+    assert Path(calls[0][0][3]).suffix == ".rte" and seen == [b"template"]
+    assert not Path(calls[0][0][3]).exists()
+
+
+def test_explicit_version_beats_pb_revit(repo, monkeypatch):
+    monkeypatch.setenv("PB_REVIT", "2025")
+    assert RevitRunner(repo, revit="2027").revit == "2027"
+
+
+def test_template_path_names_the_version():
+    from projectbuilder.revit_job import template_path
+    assert template_path("2025") == Path(r"C:\ProgramData\Autodesk\RVT 2025\Templates\English\DefaultMetric.rte")

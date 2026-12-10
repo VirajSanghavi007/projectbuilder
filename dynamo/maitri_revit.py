@@ -6,7 +6,8 @@ or inside Dynamo (Python node, PythonNet3) through a runner graph. Set these glo
 or edit the defaults below:
   MODEL  path of model.json
   DWG    the architectural DWG to link (view-specific, into the ground plan)
-  RTE    a project template (.rte) to start the new model from
+  RTE    a project template (.rte) to start the new model from (default: the running Revit's own DefaultMetric.rte,
+         so a run in Revit 2025 makes a 2025 file)
   RVT    where to save the new model
   RESULT where to write the step log (JSON); it ends with "done": true
   CHECKS folder for the PNG exports (default revit/checks)
@@ -31,7 +32,7 @@ ROOT = r"C:\Storage\Projects\Internship\workflow"
 g = globals()
 MODEL = g.get("MODEL", os.path.join(ROOT, "data", "clean", "maitri_model.json"))
 DWG = g.get("DWG", os.path.join(ROOT, "data", "261017_Maitri_Architectural Drawings.dwg"))
-RTE = g.get("RTE", r"C:\ProgramData\Autodesk\RVT 2027\Templates\English\DefaultMetric.rte")
+RTE = g.get("RTE")   # None: the running version's template, set once the app is known (below)
 RVT = g.get("RVT", os.path.join(ROOT, "revit", "Maitri.rvt"))
 RESULT = g.get("RESULT", os.path.join(ROOT, "revit", "checks", "maitri_build.json"))
 CLAD = g.get("CLAD", {"name": "stone cladding", "thickness": 20.0})
@@ -82,6 +83,7 @@ def revit_app():
 
 
 app = revit_app()
+RTE = RTE or r"C:\ProgramData\Autodesk\RVT {}\Templates\English\DefaultMetric.rte".format(app.VersionNumber)
 doc = app.NewProjectDocument(RTE)
 S = {}
 
@@ -331,7 +333,7 @@ def shapes():
             V = m["vertices"]
             b = DB.TessellatedShapeBuilder()
             b.OpenConnectedFaceSet(False)
-            for f in m["faces"]:
+            for f in m.get("polys") or m["faces"]:   # flat faces as one polygon each (a pane: one trapezium)
                 pts = List[DB.XYZ]()  # CPython 3 Revit cannot build a .NET List from a Python list: Add each point
                 for i in f:
                     pts.Add(DB.XYZ(V[i][0] / FT, V[i][1] / FT, V[i][2] / FT))
